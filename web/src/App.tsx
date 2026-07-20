@@ -6,6 +6,7 @@ import { SceneManager, type ColorMode } from './globe/SceneManager';
 import { PropagatorClient } from './lib/propagatorClient';
 import { deriveElements, evaluateAlerts, type Alert } from './lib/orbital';
 import { DEFAULT_STATIONS } from './lib/stations';
+import { readUrlState, writeUrlState } from './lib/urlState';
 import type {
   CatalogMeta,
   CatalogSnapshot,
@@ -133,6 +134,17 @@ export default function App() {
     combined: DopResult | null;
     perConstellation: ConstellationDop[];
   }>({ combined: null, perConstellation: [] });
+  /**
+   * 開啟頁面當下的網址狀態。
+   *
+   * 必須在第一次算繪就讀走：寫回網址的 effect 會在目錄載入時以預設狀態觸發，
+   * 若等到非同步流程結束才讀，連結帶進來的參數早已被覆寫掉。
+   */
+  const initialUrlRef = useRef(readUrlState());
+  /** 尚未完成還原前不寫回網址，避免預設值蓋掉連結內容。 */
+  const restoredRef = useRef(false);
+
+  const [following, setFollowing] = useState(false);
   const [conjunctions, setConjunctions] = useState<ConjunctionReport | null>(null);
   const [proximityEnabled, setProximityEnabled] = useState(false);
   const [proximityThresholdKm, setProximityThresholdKm] = useState(10);
@@ -226,6 +238,40 @@ export default function App() {
 
         setStats((s) => ({ ...s, tracked: ready.count, visible: ready.count }));
         setLoadingStage('');
+
+        // 還原網址帶來的狀態。以 NORAD 編號查找而非索引，因為索引會隨目錄更新改變。
+        const url = initialUrlRef.current;
+        if (url.color) setColorMode(url.color);
+        if (url.tab) setActiveTab(url.tab);
+        if (url.station) {
+          const found = DEFAULT_STATIONS.find((s) => s.id === url.station);
+          if (found) setStation(found);
+        }
+        if (
+          url.constellations.length ||
+          url.regimes.length ||
+          url.owners.length ||
+          url.clouds.length
+        ) {
+          setFilters((f) => ({
+            ...f,
+            constellations: new Set(url.constellations),
+            regimes: new Set(url.regimes),
+            owners: new Set(url.owners),
+            debrisClouds: new Set(url.clouds),
+          }));
+        }
+        if (url.sat != null) {
+          const index = catalogData.satellites.findIndex((s) => s.NORAD_CAT_ID === url.sat);
+          if (index >= 0) {
+            setSelected(index);
+            // 等第一幀解算出位置後再移動鏡頭，否則目標座標還是零。
+            window.setTimeout(() => sceneRef.current?.flyToSatellite(index), 800);
+          }
+        }
+
+        // 還原完畢，此後的狀態變動才可以寫回網址。
+        restoredRef.current = true;
       } catch (err) {
         if (!cancelled) setError(err instanceof Error ? err.message : String(err));
       }
@@ -489,8 +535,33 @@ export default function App() {
 
   const handleSelectFromList = useCallback((index: number) => {
     setSelected(index);
+    setFollowing(false);
     sceneRef.current?.flyToSatellite(index);
   }, []);
+
+  const toggleFollow = useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    const next = !scene.isFollowing;
+    scene.setFollow(next);
+    // 目標尚未解算出位置時鎖定會失敗，以場景的實際狀態為準。
+    setFollowing(scene.isFollowing && next);
+  }, []);
+
+  // --- 網址狀態同步 ---------------------------------------------------------
+  useEffect(() => {
+    if (!catalog || !restoredRef.current) return;
+    writeUrlState({
+      sat: selected != null ? (catalog.satellites[selected]?.NORAD_CAT_ID ?? null) : null,
+      station: station.id,
+      color: colorMode,
+      tab: activeTab,
+      constellations: [...filters.constellations],
+      regimes: [...filters.regimes],
+      owners: [...filters.owners],
+      clouds: [...filters.debrisClouds],
+    });
+  }, [catalog, selected, station, colorMode, activeTab, filters]);
 
   if (error) {
     return (
@@ -557,6 +628,8 @@ export default function App() {
                   meta={meta}
                   onFocus={() => selected != null && sceneRef.current?.flyToSatellite(selected)}
                   onClear={() => setSelected(null)}
+                  following={following}
+                  onToggleFollow={toggleFollow}
                 />
               )}
               {activeTab === 'sky' && (

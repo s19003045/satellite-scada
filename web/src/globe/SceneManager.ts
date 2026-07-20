@@ -27,6 +27,8 @@ import {
   Entity,
   ConstantProperty,
   BlendOption,
+  Transforms,
+  HeadingPitchRange,
 } from 'cesium';
 import { gstime } from 'satellite.js';
 
@@ -120,6 +122,8 @@ export class SceneManager {
   private visibility: Uint8Array = new Uint8Array(0);
   private selectedIndex: number | null = null;
   private hoveredIndex: number | null = null;
+  /** 鏡頭是否鎖定跟隨選定衛星。 */
+  private following = false;
 
   /**
    * 傳播結果的常駐副本。
@@ -213,6 +217,8 @@ export class SceneManager {
 
   /** 拉遠到能一眼看見整個星群的距離 —— 平台開場就該是太空視角。 */
   setHomeView() {
+    // 跟隨中的相機被綁在衛星的參考框架裡，必須先鬆綁才能自由移動。
+    if (this.following) this.setFollow(false);
     this.viewer.camera.setView({
       destination: Cartesian3.fromDegrees(0, 15, 42_000_000),
     });
@@ -346,6 +352,9 @@ export class SceneManager {
   setSelected(index: number | null) {
     const prev = this.selectedIndex;
     this.selectedIndex = index;
+
+    // 目標換了就解除跟隨，否則相機會突然跳到另一顆衛星旁邊。
+    if (this.following && prev !== index) this.setFollow(false);
 
     if (prev != null && prev < this.points.length) {
       const p = this.points.get(prev);
@@ -529,6 +538,7 @@ export class SceneManager {
     }
 
     this.updateOrbitRotation();
+    this.updateFollow();
   }
 
   /** 星下點覆蓋圈：衛星此刻能看到的地表範圍。 */
@@ -630,8 +640,65 @@ export class SceneManager {
     return Re * lambda;
   }
 
+  /**
+   * 鎖定鏡頭跟隨選定衛星。
+   *
+   * 每幀把相機的參考框架設為衛星所在的東-北-天座標系，相機在該框架內的
+   * 相對位置維持不變 —— 於是畫面跟著衛星走，而使用者的拖曳與縮放
+   * 仍然是繞著目標轉，而不是被逐幀重置。
+   */
+  setFollow(enabled: boolean) {
+    this.following = enabled;
+
+    if (!enabled) {
+      // 解除鎖定：把相機交還給世界座標，否則後續操作都會相對於已消失的框架。
+      this.viewer.camera.lookAtTransform(Matrix4.IDENTITY);
+      return;
+    }
+
+    const target = this.currentPosition(this.selectedIndex);
+    if (!target) {
+      this.following = false;
+      return;
+    }
+
+    // 初次鎖定時給一個能同時看到衛星與地球輪廓的視角。
+    const altitude = Cartographic.fromCartesian(target, Ellipsoid.WGS84)?.height ?? 700_000;
+    const range = Math.min(Math.max(altitude * 1.5, 1_200_000), 20_000_000);
+    this.viewer.camera.lookAt(
+      target,
+      new HeadingPitchRange(0, CesiumMath.toRadians(-25), range),
+    );
+  }
+
+  get isFollowing() {
+    return this.following;
+  }
+
+  private currentPosition(index: number | null): Cartesian3 | null {
+    if (index == null || index < 0 || index >= this.frameCount) return null;
+    if (this.validCopy[index] !== 1) return null;
+    const o = index * 3;
+    return new Cartesian3(
+      this.positionsCopy[o],
+      this.positionsCopy[o + 1],
+      this.positionsCopy[o + 2],
+    );
+  }
+
+  /** 逐幀更新跟隨框架。相機在框架內的相對位置不動，因此跟隨是平順的。 */
+  private updateFollow() {
+    if (!this.following) return;
+    const target = this.currentPosition(this.selectedIndex);
+    if (!target) return;
+    this.viewer.camera.lookAtTransform(
+      Transforms.eastNorthUpToFixedFrame(target, Ellipsoid.WGS84, new Matrix4()),
+    );
+  }
+
   /** 把鏡頭帶到指定衛星，保留一段能看見軌道環的距離。 */
   flyToSatellite(index: number) {
+    if (this.following) this.setFollow(false);
     if (index < 0 || index >= this.frameCount) return;
     const o = index * 3;
     const target = new Cartesian3(

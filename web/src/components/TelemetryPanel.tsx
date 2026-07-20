@@ -8,9 +8,19 @@ interface Props {
   meta: CatalogMeta;
   onFocus: () => void;
   onClear: () => void;
+  following: boolean;
+  onToggleFollow: () => void;
 }
 
-export default function TelemetryPanel({ record, telemetry, meta, onFocus, onClear }: Props) {
+export default function TelemetryPanel({
+  record,
+  telemetry,
+  meta,
+  onFocus,
+  onClear,
+  following,
+  onToggleFollow,
+}: Props) {
   if (!record) {
     return (
       <section className="card">
@@ -126,9 +136,22 @@ export default function TelemetryPanel({ record, telemetry, meta, onFocus, onCle
         </span>
       </div>
 
-      <button className="btn-primary btn-block" onClick={onFocus}>
-        鏡頭鎖定此目標
-      </button>
+      <div className="target-actions">
+        <button className="btn-ghost" onClick={onFocus}>
+          鏡頭移至此目標
+        </button>
+        <button
+          className={following ? 'btn-primary btn-on' : 'btn-primary'}
+          onClick={onToggleFollow}
+        >
+          {following ? '跟隨中 — 點擊解除' : '鎖定跟隨'}
+        </button>
+      </div>
+      {following && (
+        <p className="hint">
+          相機已綁定到此目標的參考框架，拖曳與縮放會繞著它進行。
+        </p>
+      )}
     </section>
   );
 }

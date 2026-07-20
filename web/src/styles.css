@@ -1261,6 +1261,25 @@ body,
   background: rgba(0, 229, 255, 0.24);
 }
 
+.btn-primary.btn-on {
+  background: rgba(61, 255, 158, 0.16);
+  border-color: rgba(61, 255, 158, 0.5);
+  color: var(--ok);
+}
+
+.target-actions {
+  display: grid;
+  grid-template-columns: 1fr 1.3fr;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.target-actions .btn-ghost,
+.target-actions .btn-primary {
+  padding: 8px 6px;
+  font-size: 11px;
+}
+
 /* --- 雜項 ---------------------------------------------------------------- */
 .empty {
   font-size: 11px;

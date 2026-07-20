@@ -145,6 +145,37 @@ const orbitDrawn = await page.evaluate(() => {
 });
 check('3D 場景持續算繪', orbitDrawn);
 
+// --- 鏡頭跟隨與網址狀態 ---------------------------------------------------
+// 選取目標後，網址必須帶上該衛星的 NORAD 編號，這條連結才具備分享價值。
+const urlAfterSelect = page.url();
+check('網址帶上選定衛星的 NORAD 編號', /sat=25544/.test(urlAfterSelect), urlAfterSelect.split('#')[1] ?? '');
+
+const followed = await page.evaluate(async () => {
+  const btn = [...document.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('鎖定跟隨'),
+  );
+  if (!btn) return { ok: false, reason: '找不到跟隨按鈕' };
+  btn.click();
+  await new Promise((r) => setTimeout(r, 2500));
+  return {
+    ok: document.body.innerText.includes('跟隨中'),
+    reason: '',
+  };
+});
+check('鏡頭跟隨可啟動', followed.ok, followed.reason);
+
+// 跟隨中相機被綁在衛星的參考框架裡，解除後必須交還世界座標，
+// 否則後續的視角操作都會相對於一個已經失效的框架。
+const released = await page.evaluate(async () => {
+  const btn = [...document.querySelectorAll('button')].find((b) =>
+    b.textContent?.includes('跟隨中'),
+  );
+  btn?.click();
+  await new Promise((r) => setTimeout(r, 1200));
+  return !document.body.innerText.includes('跟隨中');
+});
+check('鏡頭跟隨可解除', released);
+
 // --- 即時天空狀態與都卜勒 -------------------------------------------------
 await clickTab('天空');
 await page.waitForFunction(
@@ -357,6 +388,33 @@ await new Promise((r) => setTimeout(r, 3000));
 
 const clockAdvanced = await page.evaluate(() => document.querySelector('.clock-value')?.textContent);
 check('時間加速後時鐘前進', Boolean(clockAdvanced), clockAdvanced ?? '');
+
+// --- 網址往返還原 ---------------------------------------------------------
+// 分享連結的價值在於對方打開後看到的是同一個畫面。這裡直接用一條完整的
+// 網址重新載入，驗證選定目標、觀測站、著色模式與分頁都被還原。
+const shareUrl = `${URL}#/?sat=20580&station=svalbard&color=altitude&tab=gnss`;
+await page.goto(shareUrl, { waitUntil: 'domcontentloaded' });
+// 只改變雜湊的導覽不會重新載入頁面，必須明確 reload 才是真正的「貼連結開新頁」。
+await page.reload({ waitUntil: 'domcontentloaded' });
+await page.waitForFunction('window.__SCADA_READY__ === true', { timeout: 200_000, polling: 500 });
+await new Promise((r) => setTimeout(r, 4000));
+
+const restored = await page.evaluate(() => ({
+  colorOn: [...document.querySelectorAll('.filter-block .chip-on')].map((c) => c.textContent),
+  tabOn: document.querySelector('.tab-on')?.textContent ?? '',
+  stationBadge: document.body.innerText.includes('Svalbard'),
+}));
+
+// 連結指定的是導航分頁，遙測面板此時並未算繪，需切回去才能驗證選取。
+await clickTab('遙測');
+const restoredTarget = await page.evaluate(
+  () => document.querySelector('.target h3')?.textContent ?? '',
+);
+
+check('網址還原選定衛星', restoredTarget.includes('HST'), restoredTarget);
+check('網址還原著色模式', restored.colorOn.some((c) => c?.includes('高度')), `${restored.colorOn}`);
+check('網址還原分頁', restored.tabOn.startsWith('導航'), restored.tabOn);
+check('網址還原觀測站', restored.stationBadge);
 
 const finalStats = await page.evaluate(() => {
   const chipsEls = [...document.querySelectorAll('.telemetry-chip')];
