@@ -17,6 +17,7 @@ import type {
 import CatalogPanel from './components/CatalogPanel';
 import TelemetryPanel from './components/TelemetryPanel';
 import StationPanel from './components/StationPanel';
+import SkyPanel from './components/SkyPanel';
 import AlertsPanel from './components/AlertsPanel';
 import TimeBar from './components/TimeBar';
 import Header from './components/Header';
@@ -26,6 +27,11 @@ export interface Telemetry {
   longitude: number;
   altitudeKm: number;
   speedKmS: number;
+  /** 0 = 完全受照，1 = 本影。決定此刻肉眼是否可能看見。 */
+  shadowFraction: number;
+  azimuth: number;
+  elevation: number;
+  rangeKm: number;
 }
 
 export interface Stats {
@@ -33,6 +39,10 @@ export interface Stats {
   visible: number;
   computeMs: number;
   fps: number;
+  /** 此刻位於觀測站上空的衛星數。 */
+  visibleFromStation: number;
+  /** 此刻受陽光照射的衛星數。 */
+  sunlit: number;
 }
 
 export interface Filters {
@@ -61,7 +71,12 @@ export default function App() {
    * 每幀的純量指標。刻意不進 React state —— 每秒十餘次的重繪會吃光效能餘裕。
    * 只留數字：TypedArray 在下一次請求時會被交還給 Worker，事後讀取會拿到空值。
    */
-  const frameStatsRef = useRef({ count: 0, computeMs: 0 });
+  const frameStatsRef = useRef({
+    count: 0,
+    computeMs: 0,
+    visibleFromStation: 0,
+    sunlit: 0,
+  });
   /** 實際完成的傳播幀數。要量的是軌道解算的更新率，不是介面的取樣率。 */
   const frameCountRef = useRef(0);
 
@@ -79,7 +94,16 @@ export default function App() {
   const [passesLoading, setPassesLoading] = useState(false);
 
   const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
-  const [stats, setStats] = useState<Stats>({ tracked: 0, visible: 0, computeMs: 0, fps: 0 });
+  const [stats, setStats] = useState<Stats>({
+    tracked: 0,
+    visible: 0,
+    computeMs: 0,
+    fps: 0,
+    visibleFromStation: 0,
+    sunlit: 0,
+  });
+  const [showEclipse, setShowEclipse] = useState(true);
+  const [stationVisibleOnly, setStationVisibleOnly] = useState(false);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const [multiplier, setMultiplier] = useState(1);
   const [paused, setPaused] = useState(false);
@@ -120,11 +144,14 @@ export default function App() {
 
         // Cesium 時鐘是模擬時間的唯一來源，傳播器向它取值而非自己計時。
         propagator.getTime = () => JulianDate.toDate(scene.viewer.clock.currentTime).getTime();
+        propagator.setStation(station);
 
         let framesSeen = 0;
         propagator.onFrame((frame) => {
           frameStatsRef.current.count = frame.count;
           frameStatsRef.current.computeMs = frame.computeMs;
+          frameStatsRef.current.visibleFromStation = frame.visibleFromStation;
+          frameStatsRef.current.sunlit = frame.sunlitCount;
           frameCountRef.current += 1;
           scene.applyFrame(frame);
 
@@ -138,6 +165,9 @@ export default function App() {
               propagated: frame.count,
               validPositions: valid,
               sgp4ComputeMs: Number(frame.computeMs.toFixed(2)),
+              sunlit: frame.sunlitCount,
+              eclipsed: frame.count - frame.sunlitCount,
+              visibleFromStation: frame.visibleFromStation,
               canvasWidth: scene.viewer.scene.canvas.width,
               canvasHeight: scene.viewer.scene.canvas.height,
               primitiveCollections: scene.viewer.scene.primitives.length,
@@ -197,6 +227,7 @@ export default function App() {
           // 用軌道能量關係推速度，比對位置逐幀差分穩定得多。
           speedKmS: rec ? deriveElements(rec).meanVelocityKmS : 0,
         });
+
       } else {
         setTelemetry(null);
       }
@@ -207,6 +238,8 @@ export default function App() {
           ...s,
           computeMs: frameStatsRef.current.computeMs,
           fps: Math.round((produced * 1000) / elapsed),
+          visibleFromStation: frameStatsRef.current.visibleFromStation,
+          sunlit: frameStatsRef.current.sunlit,
         }));
         lastFrameCount = frameCountRef.current;
         lastRateAt = now;
@@ -302,7 +335,17 @@ export default function App() {
 
   useEffect(() => {
     sceneRef.current?.setGroundStation(station);
+    // 視線角是每幀批次計算的一部分，觀測站換了要讓 Worker 知道。
+    propagatorRef.current?.setStation(station);
   }, [station]);
+
+  useEffect(() => {
+    sceneRef.current?.setShowEclipse(showEclipse);
+  }, [showEclipse]);
+
+  useEffect(() => {
+    sceneRef.current?.setStationVisibleOnly(stationVisibleOnly, station.minElevation);
+  }, [stationVisibleOnly, station.minElevation]);
 
   // --- 時間控制 -------------------------------------------------------------
   useEffect(() => {
@@ -386,6 +429,16 @@ export default function App() {
               meta={meta}
               onFocus={() => selected != null && sceneRef.current?.flyToSatellite(selected)}
               onClear={() => setSelected(null)}
+            />
+            <SkyPanel
+              station={station}
+              stats={stats}
+              telemetry={telemetry}
+              satelliteName={selectedRecord?.OBJECT_NAME ?? null}
+              showEclipse={showEclipse}
+              stationVisibleOnly={stationVisibleOnly}
+              onToggleEclipse={setShowEclipse}
+              onToggleStationOnly={setStationVisibleOnly}
             />
             <StationPanel
               station={station}

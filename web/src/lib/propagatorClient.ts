@@ -8,6 +8,14 @@ export interface Frame {
   positions: Float32Array; // ECF 公尺，stride 3
   geodetic: Float32Array; // 緯度/經度（度）、高度（公里），stride 3
   valid: Uint8Array;
+  /** 地影遮蔽比例，0 = 完全受照，1 = 本影，中間值為半影。stride 1。 */
+  shadow: Float32Array;
+  /** 相對觀測站的方位角、仰角（度）與斜距（公里），stride 3。 */
+  lookAngles: Float32Array;
+  /** 此刻仰角高於觀測站門檻的衛星數。 */
+  visibleFromStation: number;
+  /** 此刻受陽光照射的衛星數。 */
+  sunlitCount: number;
 }
 
 export interface OrbitResult {
@@ -104,22 +112,41 @@ export class PropagatorClient {
     this.recycle = null;
 
     if (recycle) {
+      const buffers = [
+        recycle.positions.buffer,
+        recycle.geodetic.buffer,
+        recycle.valid.buffer,
+        recycle.shadow.buffer,
+        recycle.lookAngles.buffer,
+      ];
       this.worker.postMessage(
         {
           type: 'propagate',
           seq: this.seq,
           timeMs: this.getTime(),
           recycle: {
-            positions: recycle.positions.buffer,
-            geodetic: recycle.geodetic.buffer,
-            valid: recycle.valid.buffer,
+            positions: buffers[0],
+            geodetic: buffers[1],
+            valid: buffers[2],
+            shadow: buffers[3],
+            lookAngles: buffers[4],
           },
         },
-        [recycle.positions.buffer, recycle.geodetic.buffer, recycle.valid.buffer],
+        buffers,
       );
     } else {
       this.worker.postMessage({ type: 'propagate', seq: this.seq, timeMs: this.getTime() });
     }
+  }
+
+  /** 更新觀測站。視線角是每幀批次計算的一部分，Worker 必須自行保有這份狀態。 */
+  setStation(station: {
+    latitude: number;
+    longitude: number;
+    height: number;
+    minElevation: number;
+  }) {
+    this.worker.postMessage({ type: 'setStation', station });
   }
 
   requestOrbit(index: number, timeMs: number, samples = 240): Promise<OrbitResult> {
@@ -160,6 +187,10 @@ export class PropagatorClient {
           positions: data.positions as Float32Array,
           geodetic: data.geodetic as Float32Array,
           valid: data.valid as Uint8Array,
+          shadow: data.shadow as Float32Array,
+          lookAngles: data.lookAngles as Float32Array,
+          visibleFromStation: data.visibleFromStation as number,
+          sunlitCount: data.sunlitCount as number,
         };
         for (const cb of this.listeners) cb(frame);
         // 訂閱者已同步取用完畢，緩衝區可以安全交還。

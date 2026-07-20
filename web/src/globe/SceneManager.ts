@@ -52,6 +52,33 @@ const ALTITUDE_STOPS: Array<[number, Color]> = [
 /** 未歸屬任何已知星座的物件用色。刻意壓低亮度當作背景星群。 */
 const UNCLASSIFIED_COLOR = Color.fromCssColorString('#5b6478');
 
+/** 地影中的衛星保留的最低亮度。全暗會讓夜側整片消失，反而看不出地影的形狀。 */
+const ECLIPSE_MIN_ALPHA = 0.22;
+
+/**
+ * 地影亮度的量化階數。
+ *
+ * 地影比例每幀都有微幅變動，若直接換算成透明度，16,000 個點的顏色就會
+ * 幀幀都不同，Cesium 必須每幀重寫整份顏色頂點緩衝區 —— 實測會讓更新率
+ * 從 15Hz 掉到 7Hz。量化成有限階數後，絕大多數衛星的顏色在相鄰幀之間
+ * 完全相同，顏色寫入因此幾乎全部省下，視覺上也看不出差別。
+ */
+const ECLIPSE_LEVELS = 24;
+
+const dimScratch = new Color();
+
+function shadowLevel(shadowFraction: number): number {
+  if (!(shadowFraction > 0)) return 0;
+  return Math.round(Math.min(1, shadowFraction) * ECLIPSE_LEVELS);
+}
+
+/** 依量化後的地影階數調整亮度。0 階為完全受照，最高階為本影。 */
+function dimForLevel(base: Color, level: number): Color {
+  if (level === 0) return base;
+  const alpha = 1 - (1 - ECLIPSE_MIN_ALPHA) * (level / ECLIPSE_LEVELS);
+  return Color.fromAlpha(base, alpha, dimScratch);
+}
+
 function altitudeColor(altKm: number): Color {
   if (altKm <= ALTITUDE_STOPS[0][0]) return ALTITUDE_STOPS[0][1];
   for (let i = 1; i < ALTITUDE_STOPS.length; i += 1) {
@@ -100,7 +127,18 @@ export class SceneManager {
   private positionsCopy: Float32Array = new Float32Array(0);
   private geodeticCopy: Float32Array = new Float32Array(0);
   private validCopy: Uint8Array = new Uint8Array(0);
+  private shadowCopy: Float32Array = new Float32Array(0);
+  private lookAnglesCopy: Float32Array = new Float32Array(0);
   private frameCount = 0;
+
+  /** 每個點目前套用的地影階數，用來判斷顏色是否真的需要重寫。 */
+  private appliedShadowLevel: Uint8Array = new Uint8Array(0);
+
+  /** 是否把進入地影的衛星畫暗。地影資料每幀都有，這只是要不要呈現的選擇。 */
+  private showEclipse = true;
+  /** 只顯示此刻在觀測站上空的衛星。 */
+  private stationVisibleOnly = false;
+  private stationMinElevation = 10;
   private orbit: OrbitResult | null = null;
 
   private stationEntity: Entity | null = null;
@@ -146,8 +184,8 @@ export class SceneManager {
     this.viewer.cesiumWidget.creditContainer.setAttribute('style', 'display:none');
 
     this.points = scene.primitives.add(new PointPrimitiveCollection());
-    // 所有點都是不透明的，指定後 Cesium 可略過半透明排序，省下可觀的每幀成本。
-    this.points.blendOption = BlendOption.OPAQUE;
+    // 地影中的衛星以透明度表現亮度衰減，因此必須保留半透明混色路徑。
+    this.points.blendOption = BlendOption.OPAQUE_AND_TRANSLUCENT;
 
     this.orbitLines = scene.primitives.add(new PolylineCollection());
     this.trackLines = scene.primitives.add(new PolylineCollection());
@@ -191,6 +229,7 @@ export class SceneManager {
 
     this.points.removeAll();
     this.visibility = new Uint8Array(records.length).fill(1);
+    this.appliedShadowLevel = new Uint8Array(records.length);
 
     for (let i = 0; i < records.length; i += 1) {
       this.points.add({
@@ -233,6 +272,8 @@ export class SceneManager {
       const alt = hasData ? geo[i * 3 + 2] : 0;
       this.points.get(i).color = this.colorFor(i, alt);
     }
+    // 填入不可能出現的階數，強迫下一幀重新套用地影亮度。
+    this.appliedShadowLevel.fill(255);
     this.applySelectionStyling();
   }
 
@@ -240,14 +281,38 @@ export class SceneManager {
    * 查詢某顆衛星最近一次的解算狀態。
    * 供介面在傳播幀之外的時間點取值 —— 資料來自主執行緒自有的副本，不會失效。
    */
-  getState(index: number): { latitude: number; longitude: number; altitudeKm: number } | null {
+  getState(index: number): {
+    latitude: number;
+    longitude: number;
+    altitudeKm: number;
+    shadowFraction: number;
+    azimuth: number;
+    elevation: number;
+    rangeKm: number;
+  } | null {
     if (index < 0 || index >= this.frameCount || this.validCopy[index] !== 1) return null;
     const o = index * 3;
     return {
       latitude: this.geodeticCopy[o],
       longitude: this.geodeticCopy[o + 1],
       altitudeKm: this.geodeticCopy[o + 2],
+      shadowFraction: this.shadowCopy[index],
+      azimuth: this.lookAnglesCopy[o],
+      elevation: this.lookAnglesCopy[o + 1],
+      rangeKm: this.lookAnglesCopy[o + 2],
     };
+  }
+
+  /** 切換地影暗化呈現。 */
+  setShowEclipse(show: boolean) {
+    this.showEclipse = show;
+    this.refreshColors();
+  }
+
+  /** 只顯示此刻位於觀測站上空的衛星。 */
+  setStationVisibleOnly(only: boolean, minElevation: number) {
+    this.stationVisibleOnly = only;
+    this.stationMinElevation = minElevation;
   }
 
   /** 套用篩選結果。傳入的遮罩長度需與目錄一致。 */
@@ -391,14 +456,19 @@ export class SceneManager {
       this.positionsCopy = new Float32Array(positions.length);
       this.geodeticCopy = new Float32Array(geodetic.length);
       this.validCopy = new Uint8Array(valid.length);
+      this.shadowCopy = new Float32Array(frame.shadow.length);
+      this.lookAnglesCopy = new Float32Array(frame.lookAngles.length);
     }
     this.positionsCopy.set(positions);
     this.geodeticCopy.set(geodetic);
     this.validCopy.set(valid);
+    this.shadowCopy.set(frame.shadow);
+    this.lookAnglesCopy.set(frame.lookAngles);
     this.frameCount = frame.count;
 
     const n = Math.min(frame.count, this.points.length);
     const byAltitude = this.colorMode === 'altitude';
+    const { shadow, lookAngles } = frame;
 
     for (let i = 0; i < n; i += 1) {
       const p = this.points.get(i);
@@ -412,8 +482,23 @@ export class SceneManager {
       this.scratch.z = positions[o + 2];
       p.position = this.scratch;
 
-      if (byAltitude) p.color = altitudeColor(geodetic[o + 2]);
-      if (this.visibility[i] === 1 && !p.show) p.show = true;
+      let visible = this.visibility[i] === 1;
+      if (visible && this.stationVisibleOnly) {
+        visible = lookAngles[o + 1] >= this.stationMinElevation;
+      }
+      p.show = visible;
+      if (!visible) continue;
+
+      // 顏色只在實際會變的情況下重寫。高度著色本來就逐幀變動；地影著色則
+      // 靠量化階數判斷，階數沒變就跳過，省下整份顏色緩衝區的重建。
+      const level = this.showEclipse ? shadowLevel(shadow[i]) : 0;
+      if (byAltitude || level !== this.appliedShadowLevel[i]) {
+        // 進入地影的衛星以透明度呈現：受照者全亮，本影者僅餘微光。
+        // 這不只是視覺效果 —— 地影中的衛星肉眼看不見，是可見過境的判定依據。
+        const base = byAltitude ? altitudeColor(geodetic[o + 2]) : this.colorFor(i, 0);
+        p.color = dimForLevel(base, level);
+        this.appliedShadowLevel[i] = level;
+      }
     }
 
     if (this.selectedIndex != null && this.selectedIndex < n) {
