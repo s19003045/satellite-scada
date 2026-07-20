@@ -285,6 +285,55 @@ for (const r of gnss.rows) {
 }
 console.log(`   ${gnss.readouts.join('  ')}`);
 
+// --- 軌道擁擠度篩查 -------------------------------------------------------
+await clickTab('擁擠度');
+await page.evaluate(() => {
+  const toggle = [...document.querySelectorAll('.toggle')].find((l) =>
+    l.textContent?.includes('啟用篩查'),
+  );
+  toggle?.querySelector('input')?.click();
+});
+
+await page.waitForFunction(
+  () => document.body.innerText.includes('接近物件對'),
+  { timeout: 60_000 },
+);
+
+const prox = await page.evaluate(() => {
+  const text = document.body.innerText;
+  const pairs = [...document.querySelectorAll('.proximity-row')].map((r) => ({
+    dist: parseFloat(r.querySelector('.proximity-dist')?.textContent ?? '0'),
+    names: [...r.querySelectorAll('.link')].map((b) => b.textContent ?? ''),
+  }));
+  return {
+    total: parseInt(text.match(/接近物件對\s*([\d,]+)/)?.[1]?.replace(/,/g, '') ?? '-1', 10),
+    computeMs: parseFloat(text.match(/篩查耗時\s*([\d.]+)/)?.[1] ?? '-1'),
+    excluded: parseInt(text.match(/已排除\s*([\d,]+)\s*對/)?.[1]?.replace(/,/g, '') ?? '0', 10),
+    pairs,
+  };
+});
+
+// 太空站艙段與停靠中的太空船共用同一組根數，距離恆為零。
+// 若未排除，它們會佔掉大部分結果並淹沒真正有意義的接近。
+check('已排除共用根數的同體物件', prox.excluded > 0, `排除 ${prox.excluded} 對`);
+
+check('篩查完成並回報結果', prox.total >= 0, `${prox.total} 對，耗時 ${prox.computeMs} ms`);
+// 網格法應遠快於暴力比對；全目錄兩兩比對約一億三千萬次，不可能在毫秒級完成。
+check('篩查耗時符合網格法量級', prox.computeMs >= 0 && prox.computeMs < 2000, `${prox.computeMs} ms`);
+
+if (prox.pairs.length > 0) {
+  // 所有列出的距離都必須低於門檻，且依距離遞增排序。
+  const withinThreshold = prox.pairs.every((p) => p.dist < 10);
+  const sorted = prox.pairs.every((p, i) => i === 0 || p.dist >= prox.pairs[i - 1].dist);
+  check('列出的距離均低於門檻', withinThreshold, `最遠 ${Math.max(...prox.pairs.map((p) => p.dist))} km`);
+  check('結果依距離遞增排序', sorted);
+  check('每對都是兩個不同物件', prox.pairs.every((p) => p.names.length === 2 && p.names[0] !== p.names[1]));
+  console.log(`   最接近：${prox.pairs[0].names.join(' ↔ ')} — ${prox.pairs[0].dist} km`);
+}
+
+await page.screenshot({ path: `${SHOT_DIR}/scada-proximity.png` });
+console.log(`→ 截圖：${SHOT_DIR}/scada-proximity.png`);
+
 // --- 篩選與著色模式 -------------------------------------------------------
 await page.click('.search', { clickCount: 3 });
 await page.keyboard.press('Backspace');

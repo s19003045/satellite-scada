@@ -1,5 +1,10 @@
 import PropagatorWorker from '../workers/propagator.worker?worker';
-import type { SatelliteRecord, PassPrediction, SatelliteDetail } from '../types';
+import type {
+  SatelliteRecord,
+  PassPrediction,
+  SatelliteDetail,
+  ConjunctionReport,
+} from '../types';
 
 export interface Frame {
   timeMs: number;
@@ -20,6 +25,8 @@ export interface Frame {
   detail: SatelliteDetail | null;
   /** 觀測站所在地此刻的太陽仰角，度。負值代表太陽在地平線以下。 */
   observerSunElevation: number;
+  /** 接近篩查結果。僅在篩查實際執行的那一幀有值。 */
+  conjunctions: ConjunctionReport | null;
 }
 
 export interface OrbitResult {
@@ -151,6 +158,11 @@ export class PropagatorClient {
     this.worker.postMessage({ type: 'setDetail', index, frequencyMHz });
   }
 
+  /** 設定接近篩查的距離門檻（公里）。傳入 0 停用。 */
+  setConjunctionThreshold(thresholdKm: number) {
+    this.worker.postMessage({ type: 'setConjunctionThreshold', thresholdKm });
+  }
+
   /** 更新觀測站。視線角是每幀批次計算的一部分，Worker 必須自行保有這份狀態。 */
   setStation(station: {
     latitude: number;
@@ -205,6 +217,7 @@ export class PropagatorClient {
           sunlitCount: data.sunlitCount as number,
           detail: (data.detail as SatelliteDetail | null) ?? null,
           observerSunElevation: data.observerSunElevation as number,
+          conjunctions: (data.conjunctions as ConjunctionReport | null) ?? null,
         };
         for (const cb of this.listeners) cb(frame);
         // 訂閱者已同步取用完畢，緩衝區可以安全交還。

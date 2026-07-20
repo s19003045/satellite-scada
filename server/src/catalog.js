@@ -9,6 +9,48 @@ import {
 } from './groups.js';
 
 /**
+ * 標記共用同一組軌道根數的物件。
+ *
+ * 太空站的各個艙段、以及停靠其上的太空船，會各自擁有 NORAD 編號，
+ * 但共用一組元素集 —— 因為它們實際上是同一個結構。實測目錄中有三組：
+ * 國際太空站複合體（含停靠的載人與貨運船）、中國太空站，
+ * 以及對接於 INTELSAT 10-02 上的延壽載具 MEV-2。
+ *
+ * 這些物件在幾何篩查中會呈現為零距離「接近」，佔掉大部分結果卻毫無意義。
+ * 在此標上同群編號，讓篩查能排除同群配對。
+ */
+function assignCoLocationGroups(satellites) {
+  const seen = new Map();
+  for (const sat of satellites) {
+    // 完全相同的元素集才視為同體；根數只要有任何差異就是獨立追蹤的物件。
+    const signature = [
+      sat.EPOCH,
+      sat.MEAN_MOTION,
+      sat.ECCENTRICITY,
+      sat.INCLINATION,
+      sat.RA_OF_ASC_NODE,
+      sat.ARG_OF_PERICENTER,
+      sat.MEAN_ANOMALY,
+    ].join('|');
+
+    const bucket = seen.get(signature);
+    if (bucket) bucket.push(sat);
+    else seen.set(signature, [sat]);
+  }
+
+  let groupId = 0;
+  let objects = 0;
+  for (const bucket of seen.values()) {
+    if (bucket.length < 2) continue;
+    for (const sat of bucket) sat.coLocationGroup = groupId;
+    groupId += 1;
+    objects += bucket.length;
+  }
+
+  return { groups: groupId, objects };
+}
+
+/**
  * 建立完整目錄：以 CelesTrak 的 `active` 分組為主名冊，
  * 再用各星座分組檔的 NORAD ID 名冊替每顆衛星貼上星座標籤。
  */
@@ -195,8 +237,12 @@ export class CatalogService {
         launchSite: meta?.site || null,
         // 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。
         rcs: meta?.rcs ?? null,
+        // 與其他物件共用同一組根數時的群組編號，見 assignCoLocationGroups()。
+        coLocationGroup: null,
       });
     }
+
+    const coLocated = assignCoLocationGroups(satellites);
 
     const snapshot = {
       generatedAt: new Date().toISOString(),
@@ -205,6 +251,8 @@ export class CatalogService {
       count: satellites.length,
       rejected,
       enriched,
+      coLocatedGroups: coLocated.groups,
+      coLocatedObjects: coLocated.objects,
       counts,
       regimeCounts,
       typeCounts,

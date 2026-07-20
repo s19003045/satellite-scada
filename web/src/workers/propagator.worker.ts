@@ -58,6 +58,7 @@ type Request =
   | { type: 'init'; satellites: SatelliteRecord[] }
   | { type: 'setStation'; station: StationInput }
   | { type: 'setDetail'; index: number | null; frequencyMHz?: number }
+  | { type: 'setConjunctionThreshold'; thresholdKm: number }
   | { type: 'propagate'; seq: number; timeMs: number; recycle?: FrameBuffers }
   | { type: 'orbit'; index: number; timeMs: number; samples?: number }
   | {
@@ -136,6 +137,28 @@ const OBSERVER_DARK_ELEVATION_DEG = -6;
 /** 衛星視為受照的地影上限。超過一半的日面被遮蔽時亮度已大幅衰減。 */
 const SUNLIT_SHADOW_MAX = 0.5;
 
+/** 接近篩查的執行間隔。以模擬時間計，時間加速時會跟著加速。 */
+const CONJUNCTION_INTERVAL_MS = 5000;
+
+interface ConjunctionReport {
+  thresholdKm: number;
+  total: number;
+  computeMs: number;
+  /** 因共用根數而被排除的同體物件配對數（太空站艙段、停靠中的太空船）。 */
+  excludedCoLocated: number;
+  closest: Array<{ a: number; b: number; distanceKm: number }>;
+}
+
+/**
+ * 每個物件的同體群組編號，−1 表示獨立物件。
+ * 由目錄提供，用來在篩查時排除同一結構內部的配對。
+ */
+let coLocationGroup = new Int16Array(0);
+
+/** 接近篩查的距離門檻，公里。設為 0 可停用。 */
+let conjunctionThresholdKm = 0;
+let lastConjunctionAt = -Infinity;
+
 /** 目前要額外計算細節（都卜勒、徑向速度）的衛星索引。 */
 let detailIndex: number | null = null;
 /** 都卜勒計算所用的下行頻率，MHz。 */
@@ -183,6 +206,13 @@ function init(satellites: SatelliteRecord[]) {
 
   satrecs = built;
   count = built.length;
+
+  // 同體群組編號與 satrecs 對齊，供接近篩查排除同一結構內部的配對。
+  coLocationGroup = new Int16Array(count);
+  accepted.forEach((originalIndex, i) => {
+    const group = satellites[originalIndex].coLocationGroup;
+    coLocationGroup[i] = group == null ? -1 : group;
+  });
 
   propagator?.dispose();
   propagator = createPropagator(runtime!, count);
@@ -270,6 +300,27 @@ function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
 
   const detail = computeDetail();
 
+  // 接近篩查成本遠高於單幀傳播，而軌道幾何在數秒內不會明顯改變，
+  // 因此按固定間隔執行即可，不必每幀都掃。
+  let conjunctions: ConjunctionReport | null = null;
+  if (conjunctionThresholdKm > 0 && timeMs - lastConjunctionAt >= CONJUNCTION_INTERVAL_MS) {
+    lastConjunctionAt = timeMs;
+    const t0 = performance.now();
+    const { pairs, excludedCoLocated } = screenConjunctions(
+      positions,
+      valid,
+      count,
+      conjunctionThresholdKm,
+    );
+    conjunctions = {
+      thresholdKm: conjunctionThresholdKm,
+      total: pairs.length,
+      excludedCoLocated,
+      computeMs: performance.now() - t0,
+      closest: pairs.slice(0, 20),
+    };
+  }
+
   post(
     {
       type: 'frame',
@@ -286,6 +337,7 @@ function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
       sunlitCount,
       detail,
       observerSunElevation: sunElevationDeg(scratchDate),
+      conjunctions,
     },
     [
       positions.buffer,
@@ -336,6 +388,99 @@ function computeDetail() {
     speedKmS,
     shadowFraction: shadowFraction(sunPos(jday(scratchDate)).rsun, pv.position),
   };
+}
+
+/**
+ * 幾何接近篩查：找出此刻彼此距離低於門檻的物件對。
+ *
+ * 重要界定 —— 這是純幾何的擁擠度指標，不是接近事件評估（conjunction
+ * assessment）。真正的評估需要協方差資料才能算出碰撞機率，而公開目錄
+ * 並不提供；且 SGP4 對公開根數的位置誤差本身就是公里量級，與這裡的門檻
+ * 同一數量級。因此結果只能用來觀察軌道環境有多擁擠，不能據以採取行動。
+ *
+ * 演算法為均勻空間網格：格邊長等於門檻距離，每個物件只需比對自身與
+ * 相鄰 27 格內的物件。全目錄散布在極大的體積中，絕大多數格子是空的，
+ * 因此實際比對量遠低於 O(n²)。
+ */
+function screenConjunctions(
+  positions: Float32Array,
+  valid: Uint8Array,
+  n: number,
+  thresholdKm: number,
+): { pairs: Array<{ a: number; b: number; distanceKm: number }>; excludedCoLocated: number } {
+  const cellSize = thresholdKm * 1000; // 位置以公尺儲存
+  const buckets = new Map<number, number[]>();
+  const cellOf = new Int32Array(n * 3);
+
+  const hash = (ix: number, iy: number, iz: number) =>
+    // 三個大質數的異或雜湊。碰撞只會多做幾次距離計算，不影響正確性。
+    (ix * 73856093) ^ (iy * 19349663) ^ (iz * 83492791);
+
+  for (let i = 0; i < n; i += 1) {
+    if (valid[i] !== 1) continue;
+    const o = i * 3;
+    const ix = Math.floor(positions[o] / cellSize);
+    const iy = Math.floor(positions[o + 1] / cellSize);
+    const iz = Math.floor(positions[o + 2] / cellSize);
+    cellOf[o] = ix;
+    cellOf[o + 1] = iy;
+    cellOf[o + 2] = iz;
+
+    const key = hash(ix, iy, iz);
+    const bucket = buckets.get(key);
+    if (bucket) bucket.push(i);
+    else buckets.set(key, [i]);
+  }
+
+  const thresholdM = thresholdKm * 1000;
+  const thresholdSq = thresholdM * thresholdM;
+  const pairs: Array<{ a: number; b: number; distanceKm: number }> = [];
+  let excludedCoLocated = 0;
+
+  for (let i = 0; i < n; i += 1) {
+    if (valid[i] !== 1) continue;
+    const o = i * 3;
+    const ix = cellOf[o];
+    const iy = cellOf[o + 1];
+    const iz = cellOf[o + 2];
+    const x = positions[o];
+    const y = positions[o + 1];
+    const z = positions[o + 2];
+
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const bucket = buckets.get(hash(ix + dx, iy + dy, iz + dz));
+          if (!bucket) continue;
+
+          for (const j of bucket) {
+            // 只取 j > i，每一對自然只會被檢查一次。
+            if (j <= i) continue;
+            const p = j * 3;
+            const ddx = positions[p] - x;
+            const ddy = positions[p + 1] - y;
+            const ddz = positions[p + 2] - z;
+            const distSq = ddx * ddx + ddy * ddy + ddz * ddz;
+            if (distSq >= thresholdSq) continue;
+
+            // 太空站艙段與停靠其上的太空船共用同一組根數，彼此距離恆為零。
+            // 它們是同一個結構，不是兩個物件在互相接近。
+            const groupA = coLocationGroup[i];
+            const groupB = coLocationGroup[j];
+            if (groupA >= 0 && groupA === groupB) {
+              excludedCoLocated += 1;
+              continue;
+            }
+
+            pairs.push({ a: i, b: j, distanceKm: Math.sqrt(distSq) / 1000 });
+          }
+        }
+      }
+    }
+  }
+
+  pairs.sort((p, q) => p.distanceKm - q.distanceKm);
+  return { pairs, excludedCoLocated };
 }
 
 /** 由平均運動推導軌道週期（分鐘）。 */
@@ -605,6 +750,13 @@ self.onmessage = async (event: MessageEvent<Request>) => {
         runtime = await createSingleThreadRuntime();
       }
       init(msg.satellites);
+      return;
+    }
+
+    if (msg.type === 'setConjunctionThreshold') {
+      conjunctionThresholdKm = msg.thresholdKm;
+      // 門檻改變時立刻重掃，不必等下一個間隔。
+      lastConjunctionAt = -Infinity;
       return;
     }
 

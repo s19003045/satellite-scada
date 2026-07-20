@@ -9,6 +9,7 @@ import { DEFAULT_STATIONS } from './lib/stations';
 import type {
   CatalogMeta,
   CatalogSnapshot,
+  ConjunctionReport,
   GroundStation,
   PassPrediction,
   SatelliteDetail,
@@ -24,6 +25,7 @@ import TimeBar from './components/TimeBar';
 import Header from './components/Header';
 import PanelTabs, { type PanelTab } from './components/PanelTabs';
 import DopPanel, { type ConstellationDop } from './components/DopPanel';
+import ProximityPanel from './components/ProximityPanel';
 import { computeDop, type DopObservation, type DopResult } from './lib/dop';
 
 /** 提供定位服務的四大全球導航星座。 */
@@ -129,6 +131,9 @@ export default function App() {
     combined: DopResult | null;
     perConstellation: ConstellationDop[];
   }>({ combined: null, perConstellation: [] });
+  const [conjunctions, setConjunctions] = useState<ConjunctionReport | null>(null);
+  const [proximityEnabled, setProximityEnabled] = useState(false);
+  const [proximityThresholdKm, setProximityThresholdKm] = useState(10);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const [multiplier, setMultiplier] = useState(1);
   const [paused, setPaused] = useState(false);
@@ -181,6 +186,8 @@ export default function App() {
           frameStatsRef.current.observerSunElevation = frame.observerSunElevation;
           frameCountRef.current += 1;
           scene.applyFrame(frame);
+          // 篩查只在特定幀執行，有結果才更新，否則會把畫面清空。
+          if (frame.conjunctions) setConjunctions(frame.conjunctions);
 
           // 累積幾幀後回報自我檢測結果，供無頭驗收腳本確認整條資料流真的活著。
           framesSeen += 1;
@@ -379,6 +386,13 @@ export default function App() {
   }, [showEclipse]);
 
   useEffect(() => {
+    propagatorRef.current?.setConjunctionThreshold(
+      proximityEnabled ? proximityThresholdKm : 0,
+    );
+    if (!proximityEnabled) setConjunctions(null);
+  }, [proximityEnabled, proximityThresholdKm]);
+
+  useEffect(() => {
     sceneRef.current?.setStationVisibleOnly(stationVisibleOnly, station.minElevation);
   }, [stationVisibleOnly, station.minElevation]);
 
@@ -517,6 +531,7 @@ export default function App() {
                 sky: stats.visibleFromStation,
                 passes: passes?.filter((p) => p.visual).length,
                 gnss: dop.combined ? dop.combined.pdop.toFixed(1) : undefined,
+                proximity: conjunctions?.total,
                 alerts: alerts.length,
               }}
             >
@@ -561,6 +576,17 @@ export default function App() {
                   station={station}
                   combined={dop.combined}
                   perConstellation={dop.perConstellation}
+                />
+              )}
+              {activeTab === 'proximity' && (
+                <ProximityPanel
+                  report={conjunctions}
+                  catalog={catalog}
+                  thresholdKm={proximityThresholdKm}
+                  enabled={proximityEnabled}
+                  onThresholdChange={setProximityThresholdKm}
+                  onToggle={setProximityEnabled}
+                  onSelect={handleSelectFromList}
                 />
               )}
               {activeTab === 'alerts' && (

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-export type PanelTab = 'telemetry' | 'sky' | 'passes' | 'gnss' | 'alerts';
+export type PanelTab = 'telemetry' | 'sky' | 'passes' | 'gnss' | 'proximity' | 'alerts';
 
 interface Props {
   active: PanelTab;
@@ -14,6 +14,7 @@ const TABS: Array<{ key: PanelTab; label: string }> = [
   { key: 'sky', label: '天空' },
   { key: 'passes', label: '過境' },
   { key: 'gnss', label: '導航' },
+  { key: 'proximity', label: '擁擠度' },
   { key: 'alerts', label: '告警' },
 ];
 

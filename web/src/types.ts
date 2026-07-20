@@ -27,6 +27,11 @@ export interface SatelliteRecord {
   launchSite: string | null;
   /** 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。 */
   rcs: number | null;
+  /**
+   * 與其他物件共用同一組軌道根數時的群組編號，獨立物件為 null。
+   * 太空站艙段與停靠其上的太空船屬於此類 —— 它們是同一個結構。
+   */
+  coLocationGroup: number | null;
 }
 
 export interface CatalogSnapshot {
@@ -41,6 +46,9 @@ export interface CatalogSnapshot {
   regimeCounts: Record<string, number>;
   typeCounts: Record<string, number>;
   ownerCounts: Record<string, number>;
+  /** 共用同一組根數的物件群組數（太空站複合體等）。 */
+  coLocatedGroups: number;
+  coLocatedObjects: number;
   satellites: SatelliteRecord[];
 }
 
@@ -88,6 +96,22 @@ export interface PassPrediction {
   visualEnd: number | null;
   /** 不可見時的原因：衛星在地影中，或觀測地天還亮著。 */
   reason: 'visible' | 'satellite-eclipsed' | 'observer-daylight';
+}
+
+/**
+ * 幾何接近篩查結果。
+ *
+ * 這是純幾何的軌道擁擠度指標，不是接近事件評估。真正的評估需要協方差
+ * 資料才能算出碰撞機率，公開目錄並不提供。
+ */
+export interface ConjunctionReport {
+  thresholdKm: number;
+  /** 此刻距離低於門檻的物件對總數。 */
+  total: number;
+  /** 因共用根數而被排除的同體物件配對數（太空站艙段、停靠中的太空船）。 */
+  excludedCoLocated: number;
+  computeMs: number;
+  closest: Array<{ a: number; b: number; distanceKm: number }>;
 }
 
 /** 選定衛星的即時單目標細節，不需要對全目錄計算。 */
