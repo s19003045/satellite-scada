@@ -1,3 +1,6 @@
+import { gzipSync, brotliCompressSync, constants as zlibConstants } from 'node:zlib';
+import { createHash } from 'node:crypto';
+
 import { CONSTELLATIONS, classifyObjectType, classifyRegime } from './groups.js';
 
 /**
@@ -9,24 +12,64 @@ export class CatalogService {
     this.client = client;
     this.logger = logger;
     this.snapshot = null;
+    /** 預先序列化與壓縮的回應內容，見 serialize()。 */
+    this.wire = null;
     this.building = null;
   }
 
-  /** 回傳目前目錄；過期時於背景重建，呼叫端永遠不必等待第二次抓取。 */
+  /** 回傳目前目錄與其預先編碼的回應內容；過期時重建，呼叫端不必等待第二次抓取。 */
   async get({ force = false } = {}) {
-    if (this.snapshot && !force) return this.snapshot;
+    if (this.snapshot && this.wire && !force) {
+      return { snapshot: this.snapshot, wire: this.wire };
+    }
     if (this.building) return this.building;
 
     this.building = this.build({ force })
       .then((snap) => {
         this.snapshot = snap;
-        return snap;
+        this.wire = this.serialize(snap);
+        return { snapshot: this.snapshot, wire: this.wire };
       })
       .finally(() => {
         this.building = null;
       });
 
     return this.building;
+  }
+
+  /**
+   * 預先把目錄序列化並壓縮成可直接送出的位元組。
+   *
+   * 目錄約 6.7MB，每次請求重新 JSON.stringify 再壓縮是純粹的浪費 ——
+   * 內容三小時才變動一次，這些工作做一次就好。既然成本已攤提到三小時，
+   * 就用較高的壓縮等級換取更小的傳輸量。
+   */
+  serialize(snapshot) {
+    const started = Date.now();
+    const json = Buffer.from(JSON.stringify(snapshot), 'utf8');
+
+    const gzip = gzipSync(json, { level: 9 });
+    const brotli = brotliCompressSync(json, {
+      params: {
+        // 品質 5 在壓縮率與耗時之間取得平衡；品質 11 對這個大小要花上數十秒。
+        [zlibConstants.BROTLI_PARAM_QUALITY]: 5,
+        [zlibConstants.BROTLI_PARAM_SIZE_HINT]: json.length,
+      },
+    });
+
+    const etag = `"${createHash('sha1').update(json).digest('base64url')}"`;
+
+    this.logger.info(
+      {
+        rawKB: Math.round(json.length / 1024),
+        gzipKB: Math.round(gzip.length / 1024),
+        brotliKB: Math.round(brotli.length / 1024),
+        tookMs: Date.now() - started,
+      },
+      '目錄回應內容預先編碼完成',
+    );
+
+    return { json, gzip, brotli, etag };
   }
 
   async build({ force }) {

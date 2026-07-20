@@ -54,14 +54,39 @@ app.get('/api/meta', async () => ({
   objectTypes: OBJECT_TYPE_META,
 }));
 
-/** 完整軌道目錄。前端拿一次就在本地做所有篩選，不需要反覆查詢。 */
-app.get('/api/catalog', async (request, reply) => {
+/**
+ * 完整軌道目錄。前端拿一次就在本地做所有篩選，不需要反覆查詢。
+ *
+ * 回應內容在目錄建立時就已序列化並壓縮完畢，這裡只負責挑選編碼方式後直接送出，
+ * 因此停用全域壓縮外掛 —— 否則它會對已經壓好的位元組再壓一次。
+ */
+app.get('/api/catalog', { compress: false }, async (request, reply) => {
   const force = request.query.force === '1';
   try {
-    const snap = await catalog.get({ force });
+    const { wire } = await catalog.get({ force });
+
+    reply.header('ETag', wire.etag);
     // 目錄一天只會實質變動幾次，讓瀏覽器也快取一段時間。
     reply.header('Cache-Control', 'public, max-age=900');
-    return snap;
+    reply.header('Vary', 'Accept-Encoding');
+
+    // 內容未變時直接回 304，省下整個目錄的傳輸。
+    if (request.headers['if-none-match'] === wire.etag) {
+      return reply.code(304).send();
+    }
+
+    reply.type('application/json; charset=utf-8');
+
+    const accepted = request.headers['accept-encoding'] ?? '';
+    if (accepted.includes('br')) {
+      reply.header('Content-Encoding', 'br');
+      return reply.send(wire.brotli);
+    }
+    if (accepted.includes('gzip')) {
+      reply.header('Content-Encoding', 'gzip');
+      return reply.send(wire.gzip);
+    }
+    return reply.send(wire.json);
   } catch (err) {
     app.log.error({ err: err.message }, '目錄建立失敗');
     return reply.code(503).send({
@@ -86,5 +111,5 @@ if (existsSync(distDir)) {
 
 await app.listen({ port: PORT, host: HOST });
 
-// 開機後立刻預熱目錄，讓第一位使用者不用等那 6.7MB 的抓取。
+// 開機後立刻預熱目錄，讓第一位使用者不用等那 6.7MB 的抓取與編碼。
 catalog.get().catch((err) => app.log.error({ err: err.message }, '目錄預熱失敗'));
