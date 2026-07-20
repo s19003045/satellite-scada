@@ -60,6 +60,7 @@ export interface Filters {
   regimes: Set<string>;
   owners: Set<string>;
   objectTypes: Set<string>;
+  debrisClouds: Set<string>;
   includeUnclassified: boolean;
 }
 
@@ -69,6 +70,7 @@ const INITIAL_FILTERS: Filters = {
   regimes: new Set(),
   owners: new Set(),
   objectTypes: new Set(),
+  debrisClouds: new Set(),
   includeUnclassified: true,
 };
 
@@ -169,7 +171,10 @@ export default function App() {
         const regimeColors = Object.fromEntries(
           Object.entries(metaData.regimes).map(([k, v]) => [k, v.color]),
         );
-        scene.setCatalog(catalogData.satellites, constellationColors, regimeColors);
+        const cloudColors = Object.fromEntries(
+          metaData.debrisClouds.map((c) => [c.key, c.color]),
+        );
+        scene.setCatalog(catalogData.satellites, constellationColors, regimeColors, cloudColors);
         scene.setGroundStation(station);
 
         // Cesium 時鐘是模擬時間的唯一來源，傳播器向它取值而非自己計時。
@@ -290,8 +295,15 @@ export default function App() {
   // --- 篩選 -----------------------------------------------------------------
   const filteredIndices = useMemo(() => {
     if (!catalog) return null;
-    const { search, constellations, regimes, owners, objectTypes, includeUnclassified } =
-      filters;
+    const {
+      search,
+      constellations,
+      regimes,
+      owners,
+      objectTypes,
+      debrisClouds,
+      includeUnclassified,
+    } = filters;
     const needle = search.trim().toUpperCase();
     const sats = catalog.satellites;
 
@@ -310,6 +322,9 @@ export default function App() {
       if (regimes.size > 0 && !regimes.has(rec.regime)) continue;
       if (owners.size > 0 && (!rec.owner || !owners.has(rec.owner))) continue;
       if (objectTypes.size > 0 && !objectTypes.has(rec.objectType)) continue;
+      if (debrisClouds.size > 0 && (!rec.debrisCloud || !debrisClouds.has(rec.debrisCloud))) {
+        continue;
+      }
 
       if (needle) {
         // NORAD 編號與名稱都能搜，操作人員兩種習慣都常見。

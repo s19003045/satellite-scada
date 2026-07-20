@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 
 import {
   CONSTELLATIONS,
+  DEBRIS_CLOUDS,
   SATCAT_TYPE_MAP,
   classifyObjectType,
   classifyRegime,
@@ -123,6 +124,31 @@ export class CatalogService {
     const started = Date.now();
     const master = await this.client.getGroup('active', { force });
 
+    // `active` 只含現役酬載。主要碎片雲另以專門分組提供，一併載入後
+    // 「軌道碎片」這個分類才有實際內容，軌道環境的呈現也才完整。
+    const cloudResults = await Promise.allSettled(
+      DEBRIS_CLOUDS.map((c) => this.client.getGroup(c.celestrakGroup, { force })),
+    );
+
+    /** NORAD ID -> 碎片雲 key。 */
+    const debrisCloud = new Map();
+    const extraObjects = [];
+    cloudResults.forEach((result, i) => {
+      const cloud = DEBRIS_CLOUDS[i];
+      if (result.status !== 'fulfilled') {
+        this.logger.warn(
+          { group: cloud.celestrakGroup, err: result.reason?.message },
+          '碎片雲抓取失敗，本輪不納入',
+        );
+        return;
+      }
+      for (const obj of result.value.data) {
+        if (debrisCloud.has(obj.NORAD_CAT_ID)) continue;
+        debrisCloud.set(obj.NORAD_CAT_ID, cloud.key);
+        extraObjects.push(obj);
+      }
+    });
+
     // 星座名冊各自獨立，任何一個抓失敗都不該讓整個目錄建不起來。
     const tagged = CONSTELLATIONS.filter((c) => c.celestrakGroup);
     const rosters = await Promise.allSettled(
@@ -168,10 +194,14 @@ export class CatalogService {
     const ownerCounts = Object.create(null);
 
     const satellites = [];
+    const seenNorad = new Set();
+    const cloudCounts = Object.create(null);
     let rejected = 0;
     let enriched = 0;
+    let duplicates = 0;
 
-    for (const obj of master.data) {
+    // 碎片雲分組與 `active` 之間可能重疊（例如母體衛星本身），以 NORAD 編號去重。
+    for (const obj of [...master.data, ...extraObjects]) {
       // 缺少任何一項就無法建構 SGP4 記錄，與其讓前端在傳播時炸掉，不如在這裡濾掉。
       if (
         obj.NORAD_CAT_ID == null ||
@@ -183,6 +213,12 @@ export class CatalogService {
         rejected += 1;
         continue;
       }
+
+      if (seenNorad.has(obj.NORAD_CAT_ID)) {
+        duplicates += 1;
+        continue;
+      }
+      seenNorad.add(obj.NORAD_CAT_ID);
 
       const name = obj.OBJECT_NAME || `NORAD ${obj.NORAD_CAT_ID}`;
       const upper = name.toUpperCase();
@@ -202,7 +238,9 @@ export class CatalogService {
         (meta && SATCAT_TYPE_MAP[meta.type]) || classifyObjectType(name);
       const regime = classifyRegime(obj.MEAN_MOTION, obj.ECCENTRICITY);
       const owner = meta?.owner || null;
+      const cloud = debrisCloud.get(obj.NORAD_CAT_ID) ?? null;
 
+      if (cloud) cloudCounts[cloud] = (cloudCounts[cloud] || 0) + 1;
       if (constellation) counts[constellation] = (counts[constellation] || 0) + 1;
       regimeCounts[regime] = (regimeCounts[regime] || 0) + 1;
       typeCounts[objectType] = (typeCounts[objectType] || 0) + 1;
@@ -237,6 +275,8 @@ export class CatalogService {
         launchSite: meta?.site || null,
         // 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。
         rcs: meta?.rcs ?? null,
+        // 所屬的碎片雲，見 DEBRIS_CLOUDS。
+        debrisCloud: cloud,
         // 與其他物件共用同一組根數時的群組編號，見 assignCoLocationGroups()。
         coLocationGroup: null,
       });
@@ -250,7 +290,9 @@ export class CatalogService {
       source: master.source,
       count: satellites.length,
       rejected,
+      duplicates,
       enriched,
+      cloudCounts,
       coLocatedGroups: coLocated.groups,
       coLocatedObjects: coLocated.objects,
       counts,
@@ -264,7 +306,9 @@ export class CatalogService {
       {
         count: satellites.length,
         rejected,
+        duplicates,
         enriched,
+        debris: Object.values(cloudCounts).reduce((a, b) => a + b, 0),
         tookMs: Date.now() - started,
         source: master.source,
       },

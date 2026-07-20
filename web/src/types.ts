@@ -27,6 +27,8 @@ export interface SatelliteRecord {
   launchSite: string | null;
   /** 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。 */
   rcs: number | null;
+  /** 所屬的碎片雲，非碎片為 null。 */
+  debrisCloud: string | null;
   /**
    * 與其他物件共用同一組軌道根數時的群組編號，獨立物件為 null。
    * 太空站艙段與停靠其上的太空船屬於此類 —— 它們是同一個結構。
@@ -46,6 +48,9 @@ export interface CatalogSnapshot {
   regimeCounts: Record<string, number>;
   typeCounts: Record<string, number>;
   ownerCounts: Record<string, number>;
+  cloudCounts: Record<string, number>;
+  /** 因與既有物件重複而略過的筆數。 */
+  duplicates: number;
   /** 共用同一組根數的物件群組數（太空站複合體等）。 */
   coLocatedGroups: number;
   coLocatedObjects: number;
@@ -66,6 +71,8 @@ export interface CatalogMeta {
   /** 擁有者代碼到中文名稱；未收錄的代碼會原樣顯示。 */
   owners: Record<string, string>;
   launchSites: Record<string, string>;
+  /** 主要軌道碎片雲，附產生事件的說明。 */
+  debrisClouds: Array<{ key: string; label: string; color: string; event: string }>;
 }
 
 /** 地面站（觀測點）。用於視線角、過境預報與可見性判定。 */

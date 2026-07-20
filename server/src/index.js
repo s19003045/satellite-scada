@@ -15,6 +15,7 @@ import {
   OBJECT_TYPE_META,
   OWNER_LABELS,
   LAUNCH_SITE_LABELS,
+  DEBRIS_CLOUDS,
 } from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -60,6 +61,12 @@ app.get('/api/meta', async () => ({
   objectTypes: OBJECT_TYPE_META,
   owners: OWNER_LABELS,
   launchSites: LAUNCH_SITE_LABELS,
+  debrisClouds: DEBRIS_CLOUDS.map(({ key, label, color, event }) => ({
+    key,
+    label,
+    color,
+    event,
+  })),
 }));
 
 /**

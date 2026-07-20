@@ -34,7 +34,7 @@ import type { SatelliteRecord, GroundStation } from '../types';
 import type { Frame, OrbitResult } from '../lib/propagatorClient';
 import { footprintRadiusKm } from '../lib/orbital';
 
-export type ColorMode = 'constellation' | 'regime' | 'altitude';
+export type ColorMode = 'constellation' | 'regime' | 'altitude' | 'debris';
 
 export interface SceneCallbacks {
   onPick: (index: number | null) => void;
@@ -51,6 +51,9 @@ const ALTITUDE_STOPS: Array<[number, Color]> = [
 
 /** 未歸屬任何已知星座的物件用色。刻意壓低亮度當作背景星群。 */
 const UNCLASSIFIED_COLOR = Color.fromCssColorString('#5b6478');
+
+/** 碎片雲著色模式下，非碎片物件的背景色。 */
+const DIMMED_BACKGROUND = Color.fromCssColorString('#2c3547');
 
 /** 地影中的衛星保留的最低亮度。全暗會讓夜側整片消失，反而看不出地影的形狀。 */
 const ECLIPSE_MIN_ALPHA = 0.22;
@@ -110,6 +113,7 @@ export class SceneManager {
   private records: SatelliteRecord[] = [];
   private constellationColors = new Map<string, Color>();
   private regimeColors = new Map<string, Color>();
+  private cloudColors = new Map<string, Color>();
   private colorMode: ColorMode = 'constellation';
 
   /** 目前可見的衛星索引遮罩，由篩選條件決定。 */
@@ -218,6 +222,7 @@ export class SceneManager {
     records: SatelliteRecord[],
     constellationColors: Record<string, string>,
     regimeColors: Record<string, string>,
+    cloudColors: Record<string, string> = {},
   ) {
     this.records = records;
     this.constellationColors = new Map(
@@ -225,6 +230,9 @@ export class SceneManager {
     );
     this.regimeColors = new Map(
       Object.entries(regimeColors).map(([k, v]) => [k, Color.fromCssColorString(v)]),
+    );
+    this.cloudColors = new Map(
+      Object.entries(cloudColors).map(([k, v]) => [k, Color.fromCssColorString(v)]),
     );
 
     this.points.removeAll();
@@ -250,7 +258,13 @@ export class SceneManager {
     if (this.colorMode === 'altitude') return altitudeColor(altKm || 500);
 
     if (this.colorMode === 'regime') {
-      return this.regimeColors.get(rec.regime) ?? Color.fromCssColorString('#8892a6');
+      return this.regimeColors.get(rec.regime) ?? UNCLASSIFIED_COLOR;
+    }
+
+    if (this.colorMode === 'debris') {
+      // 非碎片一律壓暗，讓各個碎片雲的分布形狀從背景中浮出來。
+      if (!rec.debrisCloud) return DIMMED_BACKGROUND;
+      return this.cloudColors.get(rec.debrisCloud) ?? UNCLASSIFIED_COLOR;
     }
 
     if (rec.constellation) {

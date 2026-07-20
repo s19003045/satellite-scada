@@ -24,6 +24,7 @@ const COLOR_MODES: Array<{ key: ColorMode; label: string }> = [
   { key: 'constellation', label: '星座' },
   { key: 'regime', label: '軌道帶' },
   { key: 'altitude', label: '高度' },
+  { key: 'debris', label: '碎片雲' },
 ];
 
 export default function CatalogPanel({
@@ -69,6 +70,7 @@ export default function CatalogPanel({
     filters.regimes.size > 0 ||
     filters.owners.size > 0 ||
     filters.objectTypes.size > 0 ||
+    filters.debrisClouds.size > 0 ||
     filters.search.length > 0;
 
   return (
@@ -175,6 +177,36 @@ export default function CatalogPanel({
         </div>
       </div>
 
+      {meta.debrisClouds.some((c) => (catalog.cloudCounts[c.key] ?? 0) > 0) && (
+        <div className="filter-block">
+          <span className="filter-label">碎片雲</span>
+          <div className="chips">
+            {meta.debrisClouds
+              .filter((c) => (catalog.cloudCounts[c.key] ?? 0) > 0)
+              .map((c) => {
+                const on = filters.debrisClouds.has(c.key);
+                return (
+                  <button
+                    key={c.key}
+                    className={`chip chip-dot ${on ? 'chip-on' : ''}`}
+                    style={{ '--dot': c.color } as React.CSSProperties}
+                    onClick={() =>
+                      onFiltersChange({
+                        ...filters,
+                        debrisClouds: toggleSet(filters.debrisClouds, c.key),
+                      })
+                    }
+                    title={c.event}
+                  >
+                    {c.label}
+                    <em>{(catalog.cloudCounts[c.key] ?? 0).toLocaleString()}</em>
+                  </button>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
       <div className="filter-block">
         <span className="filter-label">物件類型</span>
         <div className="chips">
@@ -212,6 +244,7 @@ export default function CatalogPanel({
               regimes: new Set(),
               owners: new Set(),
               objectTypes: new Set(),
+              debrisClouds: new Set(),
               includeUnclassified: true,
             })
           }

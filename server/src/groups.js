@@ -87,6 +87,45 @@ export const CONSTELLATIONS = [
   },
 ];
 
+/**
+ * 可追蹤的主要軌道碎片雲。
+ *
+ * CelesTrak 的公開 GP 服務不提供單一的完整目錄查詢（GROUP=full 會被拒絕），
+ * 因此無法取得 SATCAT 所列全部一萬兩千餘個在軌碎片。這裡收錄的是它以
+ * 專門分組形式提供、且具歷史意義的四大碎片雲 —— 涵蓋人類製造的兩起
+ * 最大規模軌道碎片事件。
+ */
+export const DEBRIS_CLOUDS = [
+  {
+    key: 'fengyun-1c',
+    label: '風雲一號 C 碎片',
+    celestrakGroup: 'fengyun-1c-debris',
+    color: '#ff6b6b',
+    event: '2007 年反衛星試驗，史上單一事件產生最多可追蹤碎片',
+  },
+  {
+    key: 'cosmos-2251',
+    label: 'Cosmos 2251 碎片',
+    celestrakGroup: 'cosmos-2251-debris',
+    color: '#ff9f43',
+    event: '2009 年與 Iridium 33 相撞，史上首次衛星在軌相撞',
+  },
+  {
+    key: 'iridium-33',
+    label: 'Iridium 33 碎片',
+    celestrakGroup: 'iridium-33-debris',
+    color: '#ffd93d',
+    event: '2009 年與 Cosmos 2251 相撞的另一方',
+  },
+  {
+    key: 'cosmos-1408',
+    label: 'Cosmos 1408 碎片',
+    celestrakGroup: 'cosmos-1408-debris',
+    color: '#c792ea',
+    event: '2021 年反衛星試驗，多數碎片已再入',
+  },
+];
+
 /** 依物件性質分類：酬載 / 火箭本體 / 碎片。CelesTrak 的命名慣例相當一致。 */
 export function classifyObjectType(name) {
   const n = (name || '').toUpperCase();

@@ -43,6 +43,7 @@ function record(overrides: Partial<SatelliteRecord> = {}): SatelliteRecord {
     launchDate: null,
     launchSite: null,
     rcs: null,
+    debrisCloud: null,
     coLocationGroup: null,
     ...overrides,
   };
