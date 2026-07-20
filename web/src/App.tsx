@@ -11,6 +11,7 @@ import type {
   CatalogSnapshot,
   GroundStation,
   PassPrediction,
+  SatelliteDetail,
   SatelliteRecord,
 } from './types';
 
@@ -21,6 +22,7 @@ import SkyPanel from './components/SkyPanel';
 import AlertsPanel from './components/AlertsPanel';
 import TimeBar from './components/TimeBar';
 import Header from './components/Header';
+import PanelTabs, { type PanelTab } from './components/PanelTabs';
 
 export interface Telemetry {
   latitude: number;
@@ -71,11 +73,20 @@ export default function App() {
    * 每幀的純量指標。刻意不進 React state —— 每秒十餘次的重繪會吃光效能餘裕。
    * 只留數字：TypedArray 在下一次請求時會被交還給 Worker，事後讀取會拿到空值。
    */
-  const frameStatsRef = useRef({
+  const frameStatsRef = useRef<{
+    count: number;
+    computeMs: number;
+    visibleFromStation: number;
+    sunlit: number;
+    detail: SatelliteDetail | null;
+    observerSunElevation: number;
+  }>({
     count: 0,
     computeMs: 0,
     visibleFromStation: 0,
     sunlit: 0,
+    detail: null,
+    observerSunElevation: 0,
   });
   /** 實際完成的傳播幀數。要量的是軌道解算的更新率，不是介面的取樣率。 */
   const frameCountRef = useRef(0);
@@ -104,6 +115,11 @@ export default function App() {
   });
   const [showEclipse, setShowEclipse] = useState(true);
   const [stationVisibleOnly, setStationVisibleOnly] = useState(false);
+  const [detail, setDetail] = useState<SatelliteDetail | null>(null);
+  const [observerSunElevation, setObserverSunElevation] = useState(0);
+  /** 都卜勒計算所用的下行頻率，預設為業餘衛星常用的 UHF 頻段。 */
+  const [frequencyMHz, setFrequencyMHz] = useState(437.5);
+  const [activeTab, setActiveTab] = useState<PanelTab>('telemetry');
   const [clockMs, setClockMs] = useState(() => Date.now());
   const [multiplier, setMultiplier] = useState(1);
   const [paused, setPaused] = useState(false);
@@ -152,6 +168,8 @@ export default function App() {
           frameStatsRef.current.computeMs = frame.computeMs;
           frameStatsRef.current.visibleFromStation = frame.visibleFromStation;
           frameStatsRef.current.sunlit = frame.sunlitCount;
+          frameStatsRef.current.detail = frame.detail;
+          frameStatsRef.current.observerSunElevation = frame.observerSunElevation;
           frameCountRef.current += 1;
           scene.applyFrame(frame);
 
@@ -232,6 +250,9 @@ export default function App() {
         setTelemetry(null);
       }
 
+      setDetail(frameStatsRef.current.detail);
+      setObserverSunElevation(frameStatsRef.current.observerSunElevation);
+
       if (elapsed >= 1000) {
         const produced = frameCountRef.current - lastFrameCount;
         setStats((s) => ({
@@ -311,8 +332,13 @@ export default function App() {
 
     scene.setSelected(selected);
     setPasses(null);
+    // 都卜勒與徑向速度只對選定目標計算，選取變更時同步告知 Worker。
+    propagator.setDetailTarget(selected, frequencyMHz);
 
-    if (selected == null) return;
+    if (selected == null) {
+      setDetail(null);
+      return;
+    }
 
     let cancelled = false;
     const nowMs = JulianDate.toDate(scene.viewer.clock.currentTime).getTime();
@@ -331,7 +357,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selected, station]);
+  }, [selected, station, frequencyMHz]);
 
   useEffect(() => {
     sceneRef.current?.setGroundStation(station);
@@ -423,37 +449,55 @@ export default function App() {
           </aside>
 
           <aside className="panel panel-right">
-            <TelemetryPanel
-              record={selectedRecord}
-              telemetry={telemetry}
-              meta={meta}
-              onFocus={() => selected != null && sceneRef.current?.flyToSatellite(selected)}
-              onClear={() => setSelected(null)}
-            />
-            <SkyPanel
-              station={station}
-              stats={stats}
-              telemetry={telemetry}
-              satelliteName={selectedRecord?.OBJECT_NAME ?? null}
-              showEclipse={showEclipse}
-              stationVisibleOnly={stationVisibleOnly}
-              onToggleEclipse={setShowEclipse}
-              onToggleStationOnly={setStationVisibleOnly}
-            />
-            <StationPanel
-              station={station}
-              onStationChange={setStation}
-              passes={passes}
-              loading={passesLoading}
-              hasSelection={selectedRecord != null}
-              satelliteName={selectedRecord?.OBJECT_NAME ?? null}
-              onFocusStation={() => sceneRef.current?.flyToStation(station)}
-            />
-            <AlertsPanel
-              alerts={alerts}
-              catalog={catalog}
-              onSelect={handleSelectFromList}
-            />
+            <PanelTabs
+              active={activeTab}
+              onChange={setActiveTab}
+              badges={{
+                sky: stats.visibleFromStation,
+                passes: passes?.filter((p) => p.visual).length,
+                alerts: alerts.length,
+              }}
+            >
+              {activeTab === 'telemetry' && (
+                <TelemetryPanel
+                  record={selectedRecord}
+                  telemetry={telemetry}
+                  meta={meta}
+                  onFocus={() => selected != null && sceneRef.current?.flyToSatellite(selected)}
+                  onClear={() => setSelected(null)}
+                />
+              )}
+              {activeTab === 'sky' && (
+                <SkyPanel
+                  station={station}
+                  stats={stats}
+                  telemetry={telemetry}
+                  detail={detail}
+                  observerSunElevation={observerSunElevation}
+                  frequencyMHz={frequencyMHz}
+                  onFrequencyChange={setFrequencyMHz}
+                  satelliteName={selectedRecord?.OBJECT_NAME ?? null}
+                  showEclipse={showEclipse}
+                  stationVisibleOnly={stationVisibleOnly}
+                  onToggleEclipse={setShowEclipse}
+                  onToggleStationOnly={setStationVisibleOnly}
+                />
+              )}
+              {activeTab === 'passes' && (
+                <StationPanel
+                  station={station}
+                  onStationChange={setStation}
+                  passes={passes}
+                  loading={passesLoading}
+                  hasSelection={selectedRecord != null}
+                  satelliteName={selectedRecord?.OBJECT_NAME ?? null}
+                  onFocusStation={() => sceneRef.current?.flyToStation(station)}
+                />
+              )}
+              {activeTab === 'alerts' && (
+                <AlertsPanel alerts={alerts} catalog={catalog} onSelect={handleSelectFromList} />
+              )}
+            </PanelTabs>
           </aside>
 
           <TimeBar

@@ -1,5 +1,5 @@
 import PropagatorWorker from '../workers/propagator.worker?worker';
-import type { SatelliteRecord, PassPrediction } from '../types';
+import type { SatelliteRecord, PassPrediction, SatelliteDetail } from '../types';
 
 export interface Frame {
   timeMs: number;
@@ -16,6 +16,10 @@ export interface Frame {
   visibleFromStation: number;
   /** 此刻受陽光照射的衛星數。 */
   sunlitCount: number;
+  /** 選定目標的單目標細節（都卜勒、徑向速度），未選取時為 null。 */
+  detail: SatelliteDetail | null;
+  /** 觀測站所在地此刻的太陽仰角，度。負值代表太陽在地平線以下。 */
+  observerSunElevation: number;
 }
 
 export interface OrbitResult {
@@ -139,6 +143,14 @@ export class PropagatorClient {
     }
   }
 
+  /**
+   * 指定要逐幀計算細節的目標。
+   * 都卜勒與徑向速度只有選定的那一顆需要，沒必要對全目錄計算。
+   */
+  setDetailTarget(index: number | null, frequencyMHz?: number) {
+    this.worker.postMessage({ type: 'setDetail', index, frequencyMHz });
+  }
+
   /** 更新觀測站。視線角是每幀批次計算的一部分，Worker 必須自行保有這份狀態。 */
   setStation(station: {
     latitude: number;
@@ -191,6 +203,8 @@ export class PropagatorClient {
           lookAngles: data.lookAngles as Float32Array,
           visibleFromStation: data.visibleFromStation as number,
           sunlitCount: data.sunlitCount as number,
+          detail: (data.detail as SatelliteDetail | null) ?? null,
+          observerSunElevation: data.observerSunElevation as number,
         };
         for (const cb of this.listeners) cb(frame);
         // 訂閱者已同步取用完畢，緩衝區可以安全交還。

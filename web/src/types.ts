@@ -78,6 +78,29 @@ export interface PassPrediction {
   startAzimuth: number;
   endAzimuth: number;
   durationSeconds: number;
+  /**
+   * 是否為肉眼可見過境。
+   * 幾何過境只代表能用無線電追蹤；肉眼可見還需要衛星受照且觀測地夠暗。
+   */
+  visual: boolean;
+  /** 可見區間的起訖時刻，僅在 visual 為真時有值。 */
+  visualStart: number | null;
+  visualEnd: number | null;
+  /** 不可見時的原因：衛星在地影中，或觀測地天還亮著。 */
+  reason: 'visible' | 'satellite-eclipsed' | 'observer-daylight';
+}
+
+/** 選定衛星的即時單目標細節，不需要對全目錄計算。 */
+export interface SatelliteDetail {
+  index: number;
+  dopplerFactor: number;
+  /** 頻移量，kHz。正值代表接近中（頻率升高）。 */
+  dopplerShiftKHz: number;
+  frequencyMHz: number;
+  /** 徑向速度，公里/秒。正值代表遠離觀測站。 */
+  rangeRateKmS: number;
+  speedKmS: number;
+  shadowFraction: number;
 }
 
 /** Worker 每輪傳播回傳的結果，位置為 ECF 公尺，與 Cesium 的固定框架直接對應。 */

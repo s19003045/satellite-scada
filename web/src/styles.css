@@ -230,6 +230,75 @@ body,
   background: transparent;
 }
 
+/* --- 右側分頁 ------------------------------------------------------------ */
+.tabs {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.tab-bar {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 10px;
+  background: var(--panel);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  flex-shrink: 0;
+}
+
+.tab {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 4px;
+  background: none;
+  border: none;
+  border-radius: 5px;
+  color: var(--text-dim);
+  font-size: 11px;
+  font-family: var(--sans);
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.tab:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.tab-on {
+  background: rgba(0, 229, 255, 0.14);
+  color: var(--accent);
+}
+
+.tab em {
+  font-style: normal;
+  font-family: var(--mono);
+  font-size: 9px;
+  opacity: 0.75;
+}
+
+.tab-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.tab-body::-webkit-scrollbar {
+  width: 7px;
+}
+
+.tab-body::-webkit-scrollbar-thumb {
+  background: rgba(120, 160, 210, 0.22);
+  border-radius: 4px;
+}
+
 .card {
   background: var(--panel);
   backdrop-filter: blur(14px);
@@ -672,6 +741,93 @@ body,
 
 .toggle:hover {
   color: var(--text);
+}
+
+.daylight {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 10px;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.daylight b {
+  font-family: var(--mono);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.daylight-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.daylight-dot.lit {
+  background: #ffe066;
+  box-shadow: 0 0 8px rgba(255, 224, 102, 0.6);
+}
+
+.daylight-dot.dark {
+  background: #2b3a55;
+  border: 1px solid var(--border-strong);
+}
+
+.doppler {
+  margin-top: 10px;
+  padding: 9px 10px;
+  background: rgba(4, 8, 16, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.doppler-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+
+.doppler-head > span {
+  font-size: 10px;
+  color: var(--text-dim);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.doppler .chip {
+  font-size: 9px;
+  padding: 2px 7px;
+}
+
+.sky-target-grid > b.approaching {
+  color: var(--ok);
+}
+
+.sky-target-grid > b.receding {
+  color: var(--accent-warm);
+}
+
+.pass-visual {
+  border-left-color: var(--ok);
+}
+
+.pass-visual-tag {
+  margin-top: 2px;
+}
+
+.pass-visible {
+  color: var(--ok);
+}
+
+.pass-satellite-eclipsed,
+.pass-observer-daylight {
+  color: var(--text-dim);
+  opacity: 0.8;
 }
 
 /* --- 過境預報 ------------------------------------------------------------ */

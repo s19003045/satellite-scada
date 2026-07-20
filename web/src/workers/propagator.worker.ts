@@ -25,6 +25,11 @@ import {
   eciToGeodetic,
   eciToEcf,
   ecfToLookAngles,
+  geodeticToEcf,
+  dopplerFactor,
+  sunPos,
+  shadowFraction,
+  jday,
   degreesToRadians,
   radiansToDegrees,
   type SatRec,
@@ -52,6 +57,7 @@ interface StationInput {
 type Request =
   | { type: 'init'; satellites: SatelliteRecord[] }
   | { type: 'setStation'; station: StationInput }
+  | { type: 'setDetail'; index: number | null; frequencyMHz?: number }
   | { type: 'propagate'; seq: number; timeMs: number; recycle?: FrameBuffers }
   | { type: 'orbit'; index: number; timeMs: number; samples?: number }
   | {
@@ -113,8 +119,45 @@ let observer = {
 };
 let observerMinElevation = 10;
 
+/** 一天文單位的公里數，用於把太陽位置從 AU 換算為公里。 */
+const AU_KM = 149_597_870.7;
+
+/** 光速，公里/秒。都卜勒因子換算回徑向速度時使用。 */
+const LIGHT_KM_S = 299_792.458;
+
+/**
+ * 觀測者所在地判定為「夠暗」的太陽仰角上限。
+ *
+ * 取民用曙暮光的 -6°：太陽低於此高度時天空已足夠暗，肉眼才可能看見
+ * 被陽光照射的衛星。這是天文觀測的通用分界，不是隨意取的數字。
+ */
+const OBSERVER_DARK_ELEVATION_DEG = -6;
+
+/** 衛星視為受照的地影上限。超過一半的日面被遮蔽時亮度已大幅衰減。 */
+const SUNLIT_SHADOW_MAX = 0.5;
+
+/** 目前要額外計算細節（都卜勒、徑向速度）的衛星索引。 */
+let detailIndex: number | null = null;
+/** 都卜勒計算所用的下行頻率，MHz。 */
+let detailFrequencyMHz = 437.5;
+
 function post(message: unknown, transfer?: Transferable[]) {
   (self as DedicatedWorkerGlobalScope).postMessage(message, transfer ?? []);
+}
+
+/** 觀測者所在地此刻的太陽仰角，單位為度。負值代表太陽在地平線以下。 */
+function sunElevationDeg(date: Date): number {
+  const { rsun } = sunPos(jday(date));
+  const sunEciKm = { x: rsun.x * AU_KM, y: rsun.y * AU_KM, z: rsun.z * AU_KM };
+  const ecf = eciToEcf(sunEciKm, gstime(date));
+  return radiansToDegrees(ecfToLookAngles(observer, ecf).elevation);
+}
+
+/** 衛星此刻被地球遮蔽的比例，0 = 完全受照，1 = 本影。 */
+function satelliteShadow(sat: SatRec, date: Date): number {
+  const pv = propagate(sat, date);
+  if (!pv?.position) return 1;
+  return shadowFraction(sunPos(jday(date)).rsun, pv.position);
 }
 
 function init(satellites: SatelliteRecord[]) {
@@ -222,8 +265,10 @@ function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
   for (let i = 0; i < count; i += 1) {
     if (valid[i] !== 1) continue;
     if (lookAngles[i * 3 + 1] >= observerMinElevation) visibleFromStation += 1;
-    if (shadow[i] < 0.5) sunlitCount += 1;
+    if (shadow[i] < SUNLIT_SHADOW_MAX) sunlitCount += 1;
   }
+
+  const detail = computeDetail();
 
   post(
     {
@@ -239,6 +284,8 @@ function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
       lookAngles,
       visibleFromStation,
       sunlitCount,
+      detail,
+      observerSunElevation: sunElevationDeg(scratchDate),
     },
     [
       positions.buffer,
@@ -248,6 +295,47 @@ function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
       lookAngles.buffer,
     ],
   );
+}
+
+/**
+ * 為選定的單一衛星計算都卜勒與徑向速度。
+ *
+ * 這些量只有被選中的那一顆需要顯示，沒有理由為全部 16,000 顆都算 ——
+ * 批次管線留給真正需要全量的東西（算繪座標、可見性統計），
+ * 單一目標的細節在這裡用純 JS 算，成本可以忽略。
+ */
+function computeDetail() {
+  if (detailIndex == null) return null;
+  const sat = satrecs[detailIndex];
+  if (!sat) return null;
+
+  const pv = propagate(sat, scratchDate);
+  if (!pv?.position || !pv?.velocity) return null;
+
+  const g = gstime(scratchDate);
+  const posEcf = eciToEcf(pv.position, g);
+  const velEcf = eciToEcf(pv.velocity, g);
+  const obsEcf = geodeticToEcf(observer);
+
+  // dopplerFactor 定義為 1 − 徑向速度/c，可反推徑向速度。
+  const factor = dopplerFactor(obsEcf, posEcf, velEcf);
+  const rangeRateKmS = (1 - factor) * LIGHT_KM_S;
+
+  const speedKmS = Math.hypot(pv.velocity.x, pv.velocity.y, pv.velocity.z);
+
+  return {
+    index: detailIndex,
+    /** 觀測到的頻率 = 發射頻率 × 這個因子。 */
+    dopplerFactor: factor,
+    /** 頻移量，kHz。正值代表接近中（頻率升高）。 */
+    dopplerShiftKHz: (factor - 1) * detailFrequencyMHz * 1000,
+    frequencyMHz: detailFrequencyMHz,
+    /** 徑向速度，公里/秒。正值代表遠離觀測站。 */
+    rangeRateKmS,
+    /** 慣性系下的瞬時速度大小，公里/秒。 */
+    speedKmS,
+    shadowFraction: shadowFraction(sunPos(jday(scratchDate)).rsun, pv.position),
+  };
 }
 
 /** 由平均運動推導軌道週期（分鐘）。 */
@@ -390,6 +478,7 @@ function predictPasses(
         startAzimuth: azimuthAt(sat, observer, start),
         endAzimuth: azimuthAt(sat, observer, setT),
         durationSeconds: Math.round((setT - start) / 1000),
+        ...classifyVisual(sat, start, setT),
       });
 
       t = setT;
@@ -403,6 +492,59 @@ function predictPasses(
   }
 
   post({ type: 'passes', index, passes });
+}
+
+/**
+ * 判定一次過境是否為肉眼可見。
+ *
+ * 幾何上通過地平線以上只代表能用無線電追蹤。肉眼要看得見，還必須同時滿足
+ * 衛星本身受陽光照射、而觀測者所在地已經夠暗這兩個條件 —— 這正是為什麼
+ * 目視過境幾乎都集中在日出前與日落後的一兩小時內。
+ *
+ * 只回報幾何過境會誤導想實際走到戶外觀星的使用者，因此這個判定是必要的。
+ */
+function classifyVisual(
+  sat: SatRec,
+  startMs: number,
+  endMs: number,
+): {
+  visual: boolean;
+  visualStart: number | null;
+  visualEnd: number | null;
+  reason: 'visible' | 'satellite-eclipsed' | 'observer-daylight';
+} {
+  const SAMPLES = 24;
+  let firstVisual: number | null = null;
+  let lastVisual: number | null = null;
+  let anySunlit = false;
+  let anyDark = false;
+
+  for (let i = 0; i <= SAMPLES; i += 1) {
+    const t = startMs + ((endMs - startMs) * i) / SAMPLES;
+    const when = new Date(t);
+
+    const observerDark = sunElevationDeg(when) < OBSERVER_DARK_ELEVATION_DEG;
+    if (observerDark) anyDark = true;
+    if (!observerDark) continue;
+
+    const sunlit = satelliteShadow(sat, when) < SUNLIT_SHADOW_MAX;
+    if (sunlit) anySunlit = true;
+    if (!sunlit) continue;
+
+    if (firstVisual == null) firstVisual = Math.round(t);
+    lastVisual = Math.round(t);
+  }
+
+  if (firstVisual != null) {
+    return { visual: true, visualStart: firstVisual, visualEnd: lastVisual, reason: 'visible' };
+  }
+  return {
+    visual: false,
+    visualStart: null,
+    visualEnd: null,
+    // 天沒黑與衛星在地影是兩種不同的原因，分開講才有參考價值。
+    reason: anyDark && !anySunlit ? 'satellite-eclipsed' : 'observer-daylight',
+  };
 }
 
 function azimuthAt(
@@ -463,6 +605,12 @@ self.onmessage = async (event: MessageEvent<Request>) => {
         runtime = await createSingleThreadRuntime();
       }
       init(msg.satellites);
+      return;
+    }
+
+    if (msg.type === 'setDetail') {
+      detailIndex = msg.index;
+      if (msg.frequencyMHz != null) detailFrequencyMHz = msg.frequencyMHz;
       return;
     }
 

@@ -1,16 +1,27 @@
-import type { GroundStation } from '../types';
+import type { GroundStation, SatelliteDetail } from '../types';
 import type { Stats, Telemetry } from '../App';
 
 interface Props {
   station: GroundStation;
   stats: Stats;
   telemetry: Telemetry | null;
+  detail: SatelliteDetail | null;
+  observerSunElevation: number;
+  frequencyMHz: number;
+  onFrequencyChange: (mhz: number) => void;
   satelliteName: string | null;
   showEclipse: boolean;
   stationVisibleOnly: boolean;
   onToggleEclipse: (v: boolean) => void;
   onToggleStationOnly: (v: boolean) => void;
 }
+
+/** 常用下行頻段預設值，涵蓋業餘衛星與 ISS 語音中繼。 */
+const FREQUENCY_PRESETS = [
+  { label: 'VHF 145.8', value: 145.8 },
+  { label: 'UHF 437.5', value: 437.5 },
+  { label: 'S 2232', value: 2232 },
+];
 
 /**
  * 觀測站的即時天空狀態。
@@ -22,6 +33,10 @@ export default function SkyPanel({
   station,
   stats,
   telemetry,
+  detail,
+  observerSunElevation,
+  frequencyMHz,
+  onFrequencyChange,
   satelliteName,
   showEclipse,
   stationVisibleOnly,
@@ -35,6 +50,14 @@ export default function SkyPanel({
       <div className="card-head">
         <h2>即時天空狀態</h2>
         <span className="badge">{station.name}</span>
+      </div>
+
+      <div className="daylight">
+        <span className={`daylight-dot ${observerSunElevation < -6 ? 'dark' : 'lit'}`} />
+        <span>
+          本站太陽仰角 <b>{observerSunElevation.toFixed(1)}°</b> —{' '}
+          {describeDaylight(observerSunElevation)}
+        </span>
       </div>
 
       <div className="readouts">
@@ -76,6 +99,44 @@ export default function SkyPanel({
         </div>
       )}
 
+      {detail && (
+        <div className="doppler">
+          <div className="doppler-head">
+            <span>都卜勒頻移</span>
+            <div className="chips">
+              {FREQUENCY_PRESETS.map((f) => (
+                <button
+                  key={f.value}
+                  className={`chip ${frequencyMHz === f.value ? 'chip-on' : ''}`}
+                  onClick={() => onFrequencyChange(f.value)}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="sky-target-grid">
+            <span>頻移</span>
+            <b className={detail.dopplerShiftKHz >= 0 ? 'approaching' : 'receding'}>
+              {detail.dopplerShiftKHz >= 0 ? '+' : ''}
+              {detail.dopplerShiftKHz.toFixed(2)} kHz
+            </b>
+            <span>徑向速度</span>
+            <b>
+              {detail.rangeRateKmS >= 0 ? '+' : ''}
+              {detail.rangeRateKmS.toFixed(3)} km/s
+            </b>
+            <span>接收頻率</span>
+            <b>{(detail.frequencyMHz * detail.dopplerFactor).toFixed(5)} MHz</b>
+          </div>
+          <p className="sky-verdict">
+            {detail.rangeRateKmS < 0
+              ? '目標接近中，接收頻率高於發射頻率。'
+              : '目標遠離中，接收頻率低於發射頻率。'}
+          </p>
+        </div>
+      )}
+
       <label className="toggle">
         <input
           type="checkbox"
@@ -95,6 +156,18 @@ export default function SkyPanel({
       </label>
     </section>
   );
+}
+
+/**
+ * 依太陽仰角描述本站的天光狀態。
+ * 分界沿用天文學的曙暮光定義：−6° 民用、−12° 航海、−18° 天文。
+ */
+function describeDaylight(sunElevationDeg: number): string {
+  if (sunElevationDeg > 0) return '白晝，肉眼無法觀測衛星';
+  if (sunElevationDeg > -6) return '民用曙暮光，天色仍亮';
+  if (sunElevationDeg > -12) return '航海曙暮光，適合觀測亮衛星';
+  if (sunElevationDeg > -18) return '天文曙暮光，觀測條件良好';
+  return '完全暗夜，觀測條件最佳';
 }
 
 function EclipseBadge({ shadowFraction }: { shadowFraction: number }) {

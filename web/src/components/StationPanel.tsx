@@ -12,6 +12,16 @@ interface Props {
   onFocusStation: () => void;
 }
 
+function describePassVisibility(p: PassPrediction): string {
+  if (p.visual && p.visualStart != null && p.visualEnd != null) {
+    const from = new Date(p.visualStart).toISOString().slice(11, 19);
+    const to = new Date(p.visualEnd).toISOString().slice(11, 19);
+    return `肉眼可見 ${from} – ${to}`;
+  }
+  if (p.reason === 'satellite-eclipsed') return '衛星處於地影，肉眼不可見';
+  return '本站天色未暗，肉眼不可見';
+}
+
 export default function StationPanel({
   station,
   onStationChange,
@@ -87,11 +97,12 @@ export default function StationPanel({
       {hasSelection && !loading && passes && passes.length > 0 && (
         <>
           <p className="hint hint-inline">
-            未來 24 小時共 {passes.length} 次可見過境
+            未來 24 小時共 {passes.length} 次過境，其中{' '}
+            {passes.filter((p) => p.visual).length} 次肉眼可見
           </p>
           <ul className="passes">
             {passes.slice(0, 8).map((p) => (
-              <li key={p.start} className="pass">
+              <li key={p.start} className={`pass ${p.visual ? 'pass-visual' : ''}`}>
                 <div className="pass-time">
                   <b>{new Date(p.start).toISOString().slice(11, 16)}</b>
                   <span>{new Date(p.start).toISOString().slice(0, 10)}</span>
@@ -105,10 +116,17 @@ export default function StationPanel({
                     {azimuthToCompass(p.endAzimuth)} 落下
                   </span>
                   <span>歷時 {formatDuration(p.durationSeconds)}</span>
+                  <span className={`pass-visual-tag pass-${p.reason}`}>
+                    {describePassVisibility(p)}
+                  </span>
                 </div>
               </li>
             ))}
           </ul>
+          <p className="hint">
+            肉眼可見需同時滿足衛星受陽光照射、且本站太陽仰角低於 −6°（民用曙暮光）。
+            不可見的過境仍可用無線電追蹤。
+          </p>
         </>
       )}
     </section>

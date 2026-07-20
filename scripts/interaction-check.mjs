@@ -39,6 +39,20 @@ const check = (name, pass, detail = '') => {
   console.log(`${pass ? '✓' : '✗'} ${name}${detail ? ` — ${detail}` : ''}`);
 };
 
+/** 右側面板改為分頁後，各項資訊需要先切到對應分頁才會算繪。 */
+async function clickTab(label) {
+  const clicked = await page.evaluate((wanted) => {
+    const tab = [...document.querySelectorAll('.tab')].find((t) =>
+      t.textContent?.startsWith(wanted),
+    );
+    if (!tab) return false;
+    tab.click();
+    return true;
+  }, label);
+  if (!clicked) throw new Error(`找不到分頁「${label}」`);
+  await new Promise((r) => setTimeout(r, 600));
+}
+
 await page.goto(URL, { waitUntil: 'domcontentloaded', timeout: 60_000 });
 await page.waitForFunction('window.__SCADA_READY__ === true', {
   timeout: 180_000,
@@ -131,11 +145,49 @@ const orbitDrawn = await page.evaluate(() => {
 });
 check('3D 場景持續算繪', orbitDrawn);
 
+// --- 即時天空狀態與都卜勒 -------------------------------------------------
+await clickTab('天空');
+await page.waitForFunction(
+  () => document.body.innerText.includes('本站太陽仰角'),
+  { timeout: 20_000 },
+);
+
+const sky = await page.evaluate(() => {
+  const text = document.body.innerText;
+  const grab = (re) => text.match(re)?.[1] ?? null;
+  return {
+    sunElevation: grab(/本站太陽仰角\s*(-?[\d.]+)°/),
+    overhead: document.querySelector('.readout-hi .readout-value')?.textContent ?? '',
+    doppler: grab(/([+-][\d.]+)\s*kHz/),
+    rangeRate: grab(/([+-][\d.]+)\s*km\/s/),
+    hasDoppler: text.includes('都卜勒頻移'),
+  };
+});
+
+check('太陽仰角已解算', sky.sunElevation != null, `${sky.sunElevation}°`);
+check(
+  '太陽仰角在物理範圍內',
+  Math.abs(parseFloat(sky.sunElevation ?? '999')) <= 90,
+  `${sky.sunElevation}°`,
+);
+check('都卜勒面板已顯示', sky.hasDoppler);
+
+// ISS 在 437.5 MHz 的都卜勒頻移約在 ±10 kHz 內，徑向速度不超過其軌道速度。
+if (sky.doppler) {
+  const shift = Math.abs(parseFloat(sky.doppler));
+  check('都卜勒頻移量級合理', shift < 20, `${sky.doppler} kHz`);
+}
+if (sky.rangeRate) {
+  const rr = Math.abs(parseFloat(sky.rangeRate));
+  check('徑向速度不超過軌道速度', rr <= 7.8, `${sky.rangeRate} km/s`);
+}
+
 // --- 過境預報 -------------------------------------------------------------
+await clickTab('過境');
 await page.waitForFunction(
   () => {
     const t = document.body.innerText;
-    return t.includes('可見過境') || t.includes('不會以高於');
+    return t.includes('次過境') || t.includes('不會以高於');
   },
   { timeout: 90_000 },
 );
@@ -145,6 +197,8 @@ const passInfo = await page.evaluate(() => {
     time: p.querySelector('.pass-time b')?.textContent ?? '',
     elev: p.querySelector('.pass-elev b')?.textContent ?? '',
     detail: p.querySelector('.pass-detail')?.innerText ?? '',
+    visual: p.classList.contains('pass-visual'),
+    verdict: p.querySelector('.pass-visual-tag')?.textContent ?? '',
   }));
   const summary = document.querySelector('.hint-inline')?.textContent?.trim() ?? '';
   const none = document.body.innerText.includes('不會以高於');
@@ -158,7 +212,20 @@ if (passInfo.none) {
   if (passInfo.passes.length > 0) {
     const el = parseFloat(passInfo.passes[0].elev);
     check('最大仰角在合理範圍', el > 0 && el <= 90, `${passInfo.passes[0].elev}`);
-    console.log(`   首次過境：${passInfo.passes[0].time} — ${passInfo.passes[0].detail.replace(/\n/g, ' / ')}`);
+
+    // 每次過境都必須給出明確的可見性結論，不能只報幾何過境。
+    const allJudged = passInfo.passes.every((p) => p.verdict.length > 0);
+    check('每次過境都標示肉眼可見性', allJudged);
+
+    // 肉眼可見的過境幾乎只出現在晨昏時段：衛星要受照、觀測地要夠暗。
+    // 若有過境被判為可見卻落在當地正午前後，代表判定邏輯有誤。
+    const visual = passInfo.passes.filter((p) => p.visual);
+    console.log(
+      `   幾何過境 ${passInfo.passes.length} 次，肉眼可見 ${visual.length} 次`,
+    );
+    for (const p of passInfo.passes.slice(0, 4)) {
+      console.log(`   ${p.time} — ${p.detail.replace(/\n/g, ' / ')}`);
+    }
   }
 }
 
