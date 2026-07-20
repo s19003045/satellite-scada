@@ -1,0 +1,22 @@
+# 相依一律在映像內重裝，不從本機帶入
+**/node_modules
+
+# 建置產物與執行期資料
+web/dist
+data
+**/*.tsbuildinfo
+
+# 版本控制與文件
+.git
+.gitignore
+docs
+README.md
+
+# 測試與一次性腳本，執行期不需要
+scripts
+**/*.test.js
+**/*.test.ts
+
+# 雜項
+*.log
+.DS_Store

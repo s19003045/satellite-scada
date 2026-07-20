@@ -1,0 +1,48 @@
+# ORBITAL WATCH — 全球人造衛星監控平台
+#
+# 單一服務即為完整平台：Fastify 同時提供 REST API 與預先打包的前端。
+#
+#   docker compose up -d --build     建置並於背景啟動
+#   開啟 http://localhost:8787
+#   docker compose logs -f           檢視日誌
+#   docker compose down              停止（保留 TLE 快取）
+#   docker compose down -v           停止並清除 TLE 快取
+
+services:
+  orbital-watch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: orbital-watch:latest
+    container_name: orbital-watch
+    ports:
+      - "${PORT:-8787}:8787"
+    environment:
+      # 容器內固定監聽 8787；對外埠號由上方 ports 對應。
+      PORT: 8787
+      HOST: 0.0.0.0
+      CACHE_DIR: /app/data/cache
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    volumes:
+      # TLE 快取持久化。CelesTrak 要求用戶端至少快取兩小時，
+      # 具名 volume 讓容器重啟後沿用既有快取，不會每次都重新抓取。
+      - tle-cache:/app/data/cache
+    restart: unless-stopped
+    healthcheck:
+      # Node 22 內建 fetch，健檢因此不需額外安裝 curl/wget。
+      # 伺服器有回應即視為健康；軌道目錄在背景預熱，不納入存活判定。
+      test:
+        - CMD
+        - node
+        - -e
+        - >-
+          fetch('http://127.0.0.1:8787/api/health')
+          .then(r => process.exit(r.ok ? 0 : 1))
+          .catch(() => process.exit(1))
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  tle-cache:

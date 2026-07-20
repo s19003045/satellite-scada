@@ -53,12 +53,36 @@ npm run dev
 首次啟動時後端會向 CelesTrak 抓取完整目錄（約 6.7 MB），並快取到
 `data/cache/`。之後三小時內的啟動都直接讀快取，不再打外部服務。
 
-正式部署：
+正式部署（本機 Node）：
 
 ```bash
 npm run build     # 建置前端
 npm start         # Fastify 同時提供 API 與前端靜態檔（預設 8787 埠）
 ```
+
+### Docker Compose（推薦的部署方式）
+
+```bash
+docker compose up -d --build     # 建置並於背景啟動
+```
+
+開啟 <http://localhost:8787>。
+
+單一容器即為完整平台 —— 多階段建置先在容器內打包前端，執行映像則只保留
+Fastify 與其五個正式相依（不含 cesium/react/vite 等前端建置工具），約 287 MB。
+
+TLE 快取存放於具名 volume `tle-cache`。CelesTrak 要求用戶端至少快取兩小時，
+volume 讓容器重啟後沿用既有快取（實測重啟後目錄以 75 ms 自快取重建，
+不再打外部服務），符合其速率限制。
+
+```bash
+docker compose logs -f           # 檢視日誌
+docker compose down              # 停止，保留 TLE 快取
+docker compose down -v           # 停止並清除 TLE 快取
+PORT=9000 docker compose up -d   # 改用其他對外埠號
+```
+
+健康檢查以 Node 內建 fetch 探測 `/api/health`，不需在映像內安裝額外工具。
 
 ---
 
