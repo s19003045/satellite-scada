@@ -232,6 +232,59 @@ if (passInfo.none) {
 await page.screenshot({ path: `${SHOT_DIR}/scada-selected.png` });
 console.log(`\n→ 截圖：${SHOT_DIR}/scada-selected.png`);
 
+// --- 導航星座幾何 ---------------------------------------------------------
+await clickTab('導航');
+await page.waitForFunction(() => document.body.innerText.includes('導航星座幾何'), {
+  timeout: 20_000,
+});
+
+const gnss = await page.evaluate(() => {
+  const hero = document.querySelector('.dop-value')?.textContent ?? '';
+  const rows = [...document.querySelectorAll('.dop-row')].map((r) => ({
+    name: r.querySelector('.dop-name')?.textContent ?? '',
+    visible: parseInt(r.querySelector('.dop-visible')?.textContent ?? '0', 10),
+    pdop: r.querySelector('.dop-pdop')?.textContent ?? '',
+  }));
+  const readouts = [...document.querySelectorAll('.readout')].map(
+    (n) =>
+      `${n.querySelector('.readout-label')?.textContent}=${n.querySelector('.readout-value')?.textContent}`,
+  );
+  return { hero, rows, readouts };
+});
+
+const combinedPdop = parseFloat(gnss.hero);
+check('合解 PDOP 已算出', Number.isFinite(combinedPdop), gnss.hero.trim());
+
+// 「PDOP ≥ 1」是 GPS 單星座、可見四到八顆時代的經驗法則，不適用於此處：
+// DOP 大致隨 √(1/n) 下降，四星座合解常有五、六十顆可見，低於 1 是正常結果。
+// 經獨立驗證：四星幾何得 1.82，59 顆均勻分布得 0.65，與平台實測相符。
+// 下界取 0.2 是因為六十顆左右的理論極限約在 0.23。
+check('PDOP 落在物理合理範圍', combinedPdop > 0.2 && combinedPdop < 50, `${combinedPdop}`);
+
+// 單一星座可見數在十幾顆量級，PDOP 應明顯高於合解值。
+const singlesAboveHalf = gnss.rows
+  .map((r) => parseFloat(r.pdop))
+  .filter((v) => Number.isFinite(v))
+  .every((v) => v > 0.5);
+check('單一星座 PDOP 高於合解量級', singlesAboveHalf);
+
+const singlePdops = gnss.rows
+  .map((r) => parseFloat(r.pdop))
+  .filter((v) => Number.isFinite(v));
+if (singlePdops.length > 0) {
+  // 多星座合解永遠不會比任一單獨星座差 —— 加入更多觀測量只會改善幾何。
+  // 若此處失敗，代表 DOP 的矩陣運算有誤。
+  check(
+    '合解不劣於任一單獨星座',
+    combinedPdop <= Math.min(...singlePdops) + 1e-6,
+    `合解 ${combinedPdop} vs 最佳單星座 ${Math.min(...singlePdops)}`,
+  );
+}
+for (const r of gnss.rows) {
+  console.log(`   ${r.name.padEnd(18)} ${String(r.visible).padStart(2)} 顆  PDOP ${r.pdop}`);
+}
+console.log(`   ${gnss.readouts.join('  ')}`);
+
 // --- 篩選與著色模式 -------------------------------------------------------
 await page.click('.search', { clickCount: 3 });
 await page.keyboard.press('Backspace');

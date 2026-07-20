@@ -23,6 +23,11 @@ import AlertsPanel from './components/AlertsPanel';
 import TimeBar from './components/TimeBar';
 import Header from './components/Header';
 import PanelTabs, { type PanelTab } from './components/PanelTabs';
+import DopPanel, { type ConstellationDop } from './components/DopPanel';
+import { computeDop, type DopObservation, type DopResult } from './lib/dop';
+
+/** 提供定位服務的四大全球導航星座。 */
+const GNSS_KEYS = ['gps', 'glonass', 'galileo', 'beidou'] as const;
 
 export interface Telemetry {
   latitude: number;
@@ -120,6 +125,10 @@ export default function App() {
   /** 都卜勒計算所用的下行頻率，預設為業餘衛星常用的 UHF 頻段。 */
   const [frequencyMHz, setFrequencyMHz] = useState(437.5);
   const [activeTab, setActiveTab] = useState<PanelTab>('telemetry');
+  const [dop, setDop] = useState<{
+    combined: DopResult | null;
+    perConstellation: ConstellationDop[];
+  }>({ combined: null, perConstellation: [] });
   const [clockMs, setClockMs] = useState(() => Date.now());
   const [multiplier, setMultiplier] = useState(1);
   const [paused, setPaused] = useState(false);
@@ -394,6 +403,58 @@ export default function App() {
     return evaluateAlerts(catalog.satellites, Date.now());
   }, [catalog]);
 
+  /** 導航衛星在目錄中的索引，依星座分組。建一次即可重複使用。 */
+  const gnssIndices = useMemo(() => {
+    if (!catalog) return null;
+    const groups = new Map<string, number[]>(GNSS_KEYS.map((k) => [k, []]));
+    catalog.satellites.forEach((rec, i) => {
+      const bucket = rec.constellation ? groups.get(rec.constellation) : undefined;
+      bucket?.push(i);
+    });
+    return groups;
+  }, [catalog]);
+
+  // DOP 只牽涉一百多顆導航衛星，而且幾何在數秒內不會明顯變化，
+  // 每兩秒重算一次已足夠，沒必要跟著傳播頻率跑。
+  useEffect(() => {
+    if (!gnssIndices || !meta) return;
+
+    const recompute = () => {
+      const scene = sceneRef.current;
+      if (!scene) return;
+
+      const all: DopObservation[] = [];
+      const perConstellation: ConstellationDop[] = [];
+
+      for (const key of GNSS_KEYS) {
+        const indices = gnssIndices.get(key) ?? [];
+        const observations: DopObservation[] = [];
+
+        for (const i of indices) {
+          const state = scene.getState(i);
+          if (!state || state.elevation < station.minElevation) continue;
+          observations.push({ azimuth: state.azimuth, elevation: state.elevation });
+        }
+
+        all.push(...observations);
+        const info = meta.constellations.find((c) => c.key === key);
+        perConstellation.push({
+          key,
+          label: info?.label ?? key,
+          color: info?.color ?? '#8892a6',
+          visible: observations.length,
+          dop: computeDop(observations),
+        });
+      }
+
+      setDop({ combined: computeDop(all), perConstellation });
+    };
+
+    recompute();
+    const id = window.setInterval(recompute, 2000);
+    return () => window.clearInterval(id);
+  }, [gnssIndices, meta, station.minElevation]);
+
   const selectedRecord: SatelliteRecord | null =
     selected != null && catalog ? catalog.satellites[selected] : null;
 
@@ -455,6 +516,7 @@ export default function App() {
               badges={{
                 sky: stats.visibleFromStation,
                 passes: passes?.filter((p) => p.visual).length,
+                gnss: dop.combined ? dop.combined.pdop.toFixed(1) : undefined,
                 alerts: alerts.length,
               }}
             >
@@ -492,6 +554,13 @@ export default function App() {
                   hasSelection={selectedRecord != null}
                   satelliteName={selectedRecord?.OBJECT_NAME ?? null}
                   onFocusStation={() => sceneRef.current?.flyToStation(station)}
+                />
+              )}
+              {activeTab === 'gnss' && (
+                <DopPanel
+                  station={station}
+                  combined={dop.combined}
+                  perConstellation={dop.perConstellation}
                 />
               )}
               {activeTab === 'alerts' && (

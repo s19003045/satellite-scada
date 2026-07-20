@@ -830,6 +830,106 @@ body,
   opacity: 0.8;
 }
 
+/* --- 導航星座幾何 -------------------------------------------------------- */
+.dop-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: rgba(0, 229, 255, 0.055);
+  border: 1px solid rgba(0, 229, 255, 0.28);
+  border-radius: 6px;
+}
+
+.dop-value {
+  display: block;
+  font-family: var(--mono);
+  font-size: 26px;
+  line-height: 1.15;
+  margin-top: 3px;
+}
+
+.dop-value em {
+  font-style: normal;
+  font-size: 11px;
+  margin-left: 7px;
+}
+
+.tone-good {
+  color: var(--ok);
+}
+
+.tone-fair {
+  color: var(--accent-warm);
+}
+
+.tone-poor {
+  color: var(--danger);
+}
+
+.dop-count {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-family: var(--mono);
+}
+
+.dop-count b {
+  font-size: 22px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.dop-count span {
+  font-size: 9px;
+  color: var(--text-dim);
+}
+
+.dop-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dop-row {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: rgba(4, 8, 16, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font-size: 11px;
+}
+
+.dop-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dop-visible,
+.dop-pdop {
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.dop-visible {
+  color: var(--text-dim);
+}
+
+.dop-pdop {
+  min-width: 34px;
+  text-align: right;
+  font-size: 12px;
+}
+
 /* --- 過境預報 ------------------------------------------------------------ */
 .station-meta {
   display: flex;
