@@ -9,7 +9,13 @@ import fastifyStatic from '@fastify/static';
 
 import { CelestrakClient } from './celestrak.js';
 import { CatalogService } from './catalog.js';
-import { CONSTELLATIONS, REGIME_META, OBJECT_TYPE_META } from './groups.js';
+import {
+  CONSTELLATIONS,
+  REGIME_META,
+  OBJECT_TYPE_META,
+  OWNER_LABELS,
+  LAUNCH_SITE_LABELS,
+} from './groups.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '../..');
@@ -52,6 +58,8 @@ app.get('/api/meta', async () => ({
   })),
   regimes: REGIME_META,
   objectTypes: OBJECT_TYPE_META,
+  owners: OWNER_LABELS,
+  launchSites: LAUNCH_SITE_LABELS,
 }));
 
 /**

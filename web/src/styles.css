@@ -454,6 +454,40 @@ body,
   color: var(--text-dim);
 }
 
+/* 身分資料（發射與物理特徵），與即時遙測在視覺上區隔開來 */
+.identity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  background: rgba(4, 8, 16, 0.5);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.identity-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+  font-size: 10px;
+}
+
+.identity-item > span {
+  color: var(--text-dim);
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.identity-item > b {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text);
+  text-align: right;
+}
+
 .readouts {
   display: grid;
   grid-template-columns: 1fr 1fr;

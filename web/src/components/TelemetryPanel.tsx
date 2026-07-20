@@ -58,8 +58,34 @@ export default function TelemetryPanel({ record, telemetry, meta, onFocus, onCle
               {regime.label}
             </span>
           )}
+          {record.owner && <span className="tag">{meta.owners[record.owner] ?? record.owner}</span>}
         </div>
       </div>
+
+      {(record.launchDate || record.rcs != null) && (
+        <div className="identity">
+          {record.launchDate && (
+            <div className="identity-item">
+              <span>發射日期</span>
+              <b>{record.launchDate}</b>
+            </div>
+          )}
+          {record.launchSite && (
+            <div className="identity-item">
+              <span>發射場地</span>
+              <b>{meta.launchSites[record.launchSite] ?? record.launchSite}</b>
+            </div>
+          )}
+          {record.rcs != null && (
+            <div className="identity-item">
+              <span>雷達截面積</span>
+              <b>
+                {record.rcs.toFixed(2)} m² · {rcsSizeLabel(record.rcs)}
+              </b>
+            </div>
+          )}
+        </div>
+      )}
 
       <div className="readouts">
         <Readout
@@ -135,6 +161,16 @@ function formatLat(v: number): string {
 
 function formatLon(v: number): string {
   return `${Math.abs(v).toFixed(4)}° ${v >= 0 ? 'E' : 'W'}`;
+}
+
+/**
+ * 依雷達截面積歸類物件大小。
+ * 分界沿用 SATCAT 的慣例：小於 0.1 m² 為小型，大於 1 m² 為大型。
+ */
+function rcsSizeLabel(rcs: number): string {
+  if (rcs < 0.1) return '小型';
+  if (rcs <= 1) return '中型';
+  return '大型';
 }
 
 /**

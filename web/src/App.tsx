@@ -39,6 +39,8 @@ export interface Filters {
   search: string;
   constellations: Set<string>;
   regimes: Set<string>;
+  owners: Set<string>;
+  objectTypes: Set<string>;
   includeUnclassified: boolean;
 }
 
@@ -46,6 +48,8 @@ const INITIAL_FILTERS: Filters = {
   search: '',
   constellations: new Set(),
   regimes: new Set(),
+  owners: new Set(),
+  objectTypes: new Set(),
   includeUnclassified: true,
 };
 
@@ -216,7 +220,8 @@ export default function App() {
   // --- 篩選 -----------------------------------------------------------------
   const filteredIndices = useMemo(() => {
     if (!catalog) return null;
-    const { search, constellations, regimes, includeUnclassified } = filters;
+    const { search, constellations, regimes, owners, objectTypes, includeUnclassified } =
+      filters;
     const needle = search.trim().toUpperCase();
     const sats = catalog.satellites;
 
@@ -233,6 +238,8 @@ export default function App() {
       }
 
       if (regimes.size > 0 && !regimes.has(rec.regime)) continue;
+      if (owners.size > 0 && (!rec.owner || !owners.has(rec.owner))) continue;
+      if (objectTypes.size > 0 && !objectTypes.has(rec.objectType)) continue;
 
       if (needle) {
         // NORAD 編號與名稱都能搜，操作人員兩種習慣都常見。

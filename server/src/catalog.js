@@ -1,7 +1,12 @@
 import { gzipSync, brotliCompressSync, constants as zlibConstants } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
-import { CONSTELLATIONS, classifyObjectType, classifyRegime } from './groups.js';
+import {
+  CONSTELLATIONS,
+  SATCAT_TYPE_MAP,
+  classifyObjectType,
+  classifyRegime,
+} from './groups.js';
 
 /**
  * 建立完整目錄：以 CelesTrak 的 `active` 分組為主名冊，
@@ -103,13 +108,26 @@ export class CatalogService {
       }
     });
 
+    // SATCAT 提供 GP 根數沒有的身分資料。抓不到時整個平台仍可運作，
+    // 只是少了國別與發射資訊，所以失敗不阻斷目錄建立。
+    let satcat = new Map();
+    try {
+      const result = await this.client.getSatcat({ force });
+      satcat = new Map(result.data.map((r) => [r.id, r]));
+      this.logger.info({ entries: satcat.size }, 'SATCAT 詮釋資料載入完成');
+    } catch (err) {
+      this.logger.warn({ err: err.message }, 'SATCAT 抓取失敗，本輪不附加詮釋資料');
+    }
+
     const prefixRules = CONSTELLATIONS.filter((c) => c.namePrefix);
     const counts = Object.create(null);
     const regimeCounts = Object.create(null);
     const typeCounts = Object.create(null);
+    const ownerCounts = Object.create(null);
 
     const satellites = [];
     let rejected = 0;
+    let enriched = 0;
 
     for (const obj of master.data) {
       // 缺少任何一項就無法建構 SGP4 記錄，與其讓前端在傳播時炸掉，不如在這裡濾掉。
@@ -133,12 +151,20 @@ export class CatalogService {
         if (hit) constellation = hit.key;
       }
 
-      const objectType = classifyObjectType(name);
+      const meta = satcat.get(obj.NORAD_CAT_ID);
+      if (meta) enriched += 1;
+
+      // SATCAT 的 OBJECT_TYPE 是官方分類，優先採用；
+      // 查無資料時才退回依名稱慣例的推斷。
+      const objectType =
+        (meta && SATCAT_TYPE_MAP[meta.type]) || classifyObjectType(name);
       const regime = classifyRegime(obj.MEAN_MOTION, obj.ECCENTRICITY);
+      const owner = meta?.owner || null;
 
       if (constellation) counts[constellation] = (counts[constellation] || 0) + 1;
       regimeCounts[regime] = (regimeCounts[regime] || 0) + 1;
       typeCounts[objectType] = (typeCounts[objectType] || 0) + 1;
+      if (owner) ownerCounts[owner] = (ownerCounts[owner] || 0) + 1;
 
       satellites.push({
         // --- SGP4 必要欄位，原樣傳給前端的 json2satrec ---
@@ -163,6 +189,12 @@ export class CatalogService {
         constellation,
         objectType,
         regime,
+        // --- SATCAT 詮釋資料（可能為空） ---
+        owner,
+        launchDate: meta?.launch || null,
+        launchSite: meta?.site || null,
+        // 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。
+        rcs: meta?.rcs ?? null,
       });
     }
 
@@ -172,9 +204,11 @@ export class CatalogService {
       source: master.source,
       count: satellites.length,
       rejected,
+      enriched,
       counts,
       regimeCounts,
       typeCounts,
+      ownerCounts,
       satellites,
     };
 
@@ -182,6 +216,7 @@ export class CatalogService {
       {
         count: satellites.length,
         rejected,
+        enriched,
         tookMs: Date.now() - started,
         source: master.source,
       },

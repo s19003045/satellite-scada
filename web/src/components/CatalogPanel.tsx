@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { CatalogMeta, CatalogSnapshot } from '../types';
 import type { Filters } from '../App';
 import type { ColorMode } from '../globe/SceneManager';
@@ -53,6 +53,23 @@ export default function CatalogPanel({
     else next.add(key);
     return next;
   };
+
+  // 擁有者代碼有上百種，多數只有個位數物件。只列出在軌資產最多的幾個，
+  // 其餘仍可透過搜尋找到。
+  const topOwners = useMemo(
+    () =>
+      Object.entries(catalog.ownerCounts ?? {})
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10),
+    [catalog.ownerCounts],
+  );
+
+  const hasActiveFilters =
+    filters.constellations.size > 0 ||
+    filters.regimes.size > 0 ||
+    filters.owners.size > 0 ||
+    filters.objectTypes.size > 0 ||
+    filters.search.length > 0;
 
   return (
     <section className="card card-grow">
@@ -136,9 +153,56 @@ export default function CatalogPanel({
         </div>
       </div>
 
-      {(filters.constellations.size > 0 ||
-        filters.regimes.size > 0 ||
-        filters.search) && (
+      <div className="filter-block">
+        <span className="filter-label">擁有者</span>
+        <div className="chips">
+          {topOwners.map(([code, count]) => {
+            const on = filters.owners.has(code);
+            return (
+              <button
+                key={code}
+                className={`chip ${on ? 'chip-on' : ''}`}
+                onClick={() =>
+                  onFiltersChange({ ...filters, owners: toggleSet(filters.owners, code) })
+                }
+                title={code}
+              >
+                {meta.owners[code] ?? code}
+                <em>{count.toLocaleString()}</em>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <div className="filter-block">
+        <span className="filter-label">物件類型</span>
+        <div className="chips">
+          {Object.entries(meta.objectTypes)
+            .filter(([key]) => (catalog.typeCounts[key] ?? 0) > 0)
+            .map(([key, t]) => {
+              const on = filters.objectTypes.has(key);
+              return (
+                <button
+                  key={key}
+                  className={`chip chip-dot ${on ? 'chip-on' : ''}`}
+                  style={{ '--dot': t.color } as React.CSSProperties}
+                  onClick={() =>
+                    onFiltersChange({
+                      ...filters,
+                      objectTypes: toggleSet(filters.objectTypes, key),
+                    })
+                  }
+                >
+                  {t.label}
+                  <em>{(catalog.typeCounts[key] ?? 0).toLocaleString()}</em>
+                </button>
+              );
+            })}
+        </div>
+      </div>
+
+      {hasActiveFilters && (
         <button
           className="btn-ghost btn-block"
           onClick={() =>
@@ -146,6 +210,8 @@ export default function CatalogPanel({
               search: '',
               constellations: new Set(),
               regimes: new Set(),
+              owners: new Set(),
+              objectTypes: new Set(),
               includeUnclassified: true,
             })
           }

@@ -18,8 +18,15 @@ export interface SatelliteRecord {
   MEAN_MOTION_DOT: number;
   MEAN_MOTION_DDOT: number;
   constellation: string | null;
-  objectType: 'payload' | 'rocket-body' | 'debris';
+  objectType: 'payload' | 'rocket-body' | 'debris' | 'unknown';
   regime: 'LEO' | 'MEO' | 'GEO' | 'HEO' | 'unknown';
+  // --- 以下來自 SATCAT，GP 根數本身不含這些身分資料 ---
+  /** 擁有者代碼，如 US、PRC、ESA。 */
+  owner: string | null;
+  launchDate: string | null;
+  launchSite: string | null;
+  /** 雷達截面積，平方公尺。SATCAT 對多數物件並未公開此值。 */
+  rcs: number | null;
 }
 
 export interface CatalogSnapshot {
@@ -28,9 +35,12 @@ export interface CatalogSnapshot {
   source: string;
   count: number;
   rejected: number;
+  /** 成功取得 SATCAT 詮釋資料的物件數。 */
+  enriched: number;
   counts: Record<string, number>;
   regimeCounts: Record<string, number>;
   typeCounts: Record<string, number>;
+  ownerCounts: Record<string, number>;
   satellites: SatelliteRecord[];
 }
 
@@ -45,6 +55,9 @@ export interface CatalogMeta {
   constellations: ConstellationMeta[];
   regimes: Record<string, { label: string; color: string }>;
   objectTypes: Record<string, { label: string; color: string }>;
+  /** 擁有者代碼到中文名稱；未收錄的代碼會原樣顯示。 */
+  owners: Record<string, string>;
+  launchSites: Record<string, string>;
 }
 
 /** 地面站（觀測點）。用於視線角、過境預報與可見性判定。 */
