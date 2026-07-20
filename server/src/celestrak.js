@@ -143,7 +143,7 @@ export class CelestrakClient {
  * 只留下本平台實際會用到的欄位 —— 完整檔案有近七萬列、涵蓋所有曾經編目的
  * 物件（含已再入者），全部保留會讓快取與記憶體佔用增加數倍卻毫無用處。
  */
-function parseSatcatCsv(text) {
+export function parseSatcatCsv(text) {
   const lines = text.split('\n');
   if (lines.length < 2) throw new Error('SATCAT 內容過短');
 

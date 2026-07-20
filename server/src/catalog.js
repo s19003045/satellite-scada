@@ -19,7 +19,7 @@ import {
  * 這些物件在幾何篩查中會呈現為零距離「接近」，佔掉大部分結果卻毫無意義。
  * 在此標上同群編號，讓篩查能排除同群配對。
  */
-function assignCoLocationGroups(satellites) {
+export function assignCoLocationGroups(satellites) {
   const seen = new Map();
   for (const sat of satellites) {
     // 完全相同的元素集才視為同體；根數只要有任何差異就是獨立追蹤的物件。
