@@ -1,0 +1,411 @@
+/// <reference lib="webworker" />
+/**
+ * 軌道傳播工作執行緒。
+ *
+ * 全量目錄（約 16,000 顆）每輪 SGP4 傳播在純 JS 下要約 80ms，放在主執行緒必然拖垮算繪；
+ * 改用 satellite.js 的 WASM BulkPropagator 後降到約 16ms，再隔離到 Worker，
+ * 主執行緒就能全心處理 Cesium 的畫面更新。
+ *
+ * 位置以 ECF（地球固連框架）公尺回傳，正好對應 Cesium 場景的固定框架，
+ * 主執行緒拿到後不需要再做任何座標轉換。
+ */
+import {
+  json2satrec,
+  createSingleThreadRuntime,
+  BulkPropagator,
+  EciBaseCalculator,
+  GmstCalculator,
+  EcfPositionCalculator,
+  GeodeticPositionCalculator,
+  propagate,
+  gstime,
+  eciToGeodetic,
+  eciToEcf,
+  ecfToLookAngles,
+  degreesToRadians,
+  radiansToDegrees,
+  type SatRec,
+} from 'satellite.js';
+
+import type { SatelliteRecord, PassPrediction } from '../types';
+
+type Runtime = Awaited<ReturnType<typeof createSingleThreadRuntime>>;
+
+interface FrameBuffers {
+  positions: ArrayBuffer;
+  geodetic: ArrayBuffer;
+  valid: ArrayBuffer;
+}
+
+type Request =
+  | { type: 'init'; satellites: SatelliteRecord[] }
+  | { type: 'propagate'; seq: number; timeMs: number; recycle?: FrameBuffers }
+  | { type: 'orbit'; index: number; timeMs: number; samples?: number }
+  | {
+      type: 'passes';
+      index: number;
+      fromMs: number;
+      hours: number;
+      station: { latitude: number; longitude: number; height: number; minElevation: number };
+    };
+
+let runtime: Runtime | null = null;
+let propagator: InstanceType<typeof BulkPropagator> | null = null;
+let satrecs: SatRec[] = [];
+/** 與 satrecs 同索引，用於單顆計算時取回原始根數。 */
+let count = 0;
+
+/** 重複使用同一個 Date 物件，避免每輪 10 次以上的配置在長時間執行下累積 GC 壓力。 */
+const scratchDate = new Date();
+
+function post(message: unknown, transfer?: Transferable[]) {
+  (self as DedicatedWorkerGlobalScope).postMessage(message, transfer ?? []);
+}
+
+function init(satellites: SatelliteRecord[]) {
+  const built: SatRec[] = [];
+  const accepted: number[] = [];
+  let failed = 0;
+
+  satellites.forEach((rec, i) => {
+    try {
+      const sat = json2satrec(rec as never);
+      // SGP4 初始化失敗的根數（多半是過期太久或數值異常）先剔除，
+      // 否則批次傳播會在整批結果裡混入 NaN。
+      if (sat.error) {
+        failed += 1;
+        return;
+      }
+      built.push(sat);
+      accepted.push(i);
+    } catch {
+      failed += 1;
+    }
+  });
+
+  satrecs = built;
+  count = built.length;
+
+  propagator?.dispose();
+  propagator = new BulkPropagator({
+    runtime: runtime!,
+    calculators: [
+      new EciBaseCalculator(), // SGP4 本體，其餘計算器的共同依賴
+      new GmstCalculator(), // 慣性→固連所需的格林威治恆星時
+      new EcfPositionCalculator(), // 算繪用座標
+      new GeodeticPositionCalculator(), // 遙測用經緯度與高度
+    ],
+    satRecsCount: count,
+    datesCount: 1,
+  });
+  propagator.setSatRecs(satrecs);
+
+  post({ type: 'ready', count, failed, accepted: new Int32Array(accepted) });
+}
+
+function propagateFrame(seq: number, timeMs: number, recycle?: FrameBuffers) {
+  if (!propagator || count === 0) return;
+
+  const started = performance.now();
+  scratchDate.setTime(timeMs);
+  propagator.setDates([scratchDate]);
+  propagator.run();
+  const raw = propagator.getRawOutput();
+  const computeMs = performance.now() - started;
+
+  // 主執行緒用完會把緩衝區交還，這裡直接沿用，避免每秒配置數百 KB 造成 GC 抖動。
+  const posBytes = count * 3 * 4;
+  const positions =
+    recycle && recycle.positions.byteLength === posBytes
+      ? new Float32Array(recycle.positions)
+      : new Float32Array(count * 3);
+  const geodetic =
+    recycle && recycle.geodetic.byteLength === posBytes
+      ? new Float32Array(recycle.geodetic)
+      : new Float32Array(count * 3);
+  const valid =
+    recycle && recycle.valid.byteLength === count
+      ? new Uint8Array(recycle.valid)
+      : new Uint8Array(count);
+
+  // 這兩個計算器的輸出型別在泛型推導後會被放寬成聯集，這裡收窄回實際的緊密陣列。
+  const ecf = raw.ecfPosition as Float64Array;
+  const geo = raw.geodeticPosition as Float64Array;
+
+  for (let i = 0; i < count; i += 1) {
+    const p = i * 3;
+    const x = ecf[p];
+
+    if (!Number.isFinite(x)) {
+      // SGP4 對衰減中或根數過舊的物件會發散，標記無效讓主執行緒略過不畫。
+      valid[i] = 0;
+      positions[p] = 0;
+      positions[p + 1] = 0;
+      positions[p + 2] = 0;
+      geodetic[p] = 0;
+      geodetic[p + 1] = 0;
+      geodetic[p + 2] = 0;
+      continue;
+    }
+
+    valid[i] = 1;
+    // 公里轉公尺，直接就是 Cesium 的 Cartesian3。
+    positions[p] = x * 1000;
+    positions[p + 1] = ecf[p + 1] * 1000;
+    positions[p + 2] = ecf[p + 2] * 1000;
+    // GeodeticPositionCalculator 的原始輸出順序是 [經度, 緯度, 高度]，
+    // 與 eciToGeodetic 回傳物件的欄位順序相反。這裡改寫成本平台統一的
+    // [緯度, 經度, 高度]，弧度轉角度，高度維持公里。
+    geodetic[p] = radiansToDegrees(geo[p + 1]);
+    geodetic[p + 1] = radiansToDegrees(geo[p]);
+    geodetic[p + 2] = geo[p + 2];
+  }
+
+  post(
+    {
+      type: 'frame',
+      seq,
+      timeMs,
+      count,
+      computeMs,
+      positions,
+      geodetic,
+      valid,
+    },
+    [positions.buffer, geodetic.buffer, valid.buffer],
+  );
+}
+
+/** 由平均運動推導軌道週期（分鐘）。 */
+function periodMinutes(sat: SatRec): number {
+  // satrec.no 的單位是弧度/分鐘。
+  return (2 * Math.PI) / sat.no;
+}
+
+/**
+ * 產生選定衛星的軌道環與地面軌跡。
+ *
+ * 軌道環以慣性座標（TEME）回傳，不做任何時間相關的旋轉。
+ * 主執行緒只要對整條線套一個繞 Z 軸、角度為當下恆星時的旋轉矩陣，
+ * 就得到此刻的軌道環 —— 而且會隨地球自轉平順轉動，不必每秒重算一次。
+ *
+ * 地面軌跡則相反，必須各取樣點各自用該時刻的恆星時，才會是真正的星下點路徑。
+ */
+function buildOrbit(index: number, timeMs: number, samples: number) {
+  const sat = satrecs[index];
+  if (!sat) return;
+
+  const minutes = periodMinutes(sat);
+  const ring = new Float32Array(samples * 3);
+  const track: number[] = [];
+
+  let ringValid = 0;
+  let lastLon = Number.NaN;
+
+  for (let i = 0; i < samples; i += 1) {
+    // 以當下為中心前後各半圈：軌道環仍是完整橢圓，地面軌跡則同時看得到來向與去向。
+    const t = timeMs + (i / (samples - 1) - 0.5) * minutes * 60_000;
+    const when = new Date(t);
+    const pv = propagate(sat, when);
+    if (!pv?.position) continue;
+
+    // 軌道環：保留慣性座標，交由主執行緒以模型矩陣旋轉。
+    ring[i * 3] = pv.position.x * 1000;
+    ring[i * 3 + 1] = pv.position.y * 1000;
+    ring[i * 3 + 2] = pv.position.z * 1000;
+    ringValid += 1;
+
+    // 地面軌跡：用該取樣時刻自己的恆星時 → 呈現真實星下點。
+    const geo = eciToGeodetic(pv.position, gstime(when));
+    const lon = radiansToDegrees(geo.longitude);
+    const lat = radiansToDegrees(geo.latitude);
+
+    // 跨越換日線時插入斷點，否則折線會橫貫整個地球。
+    if (!Number.isNaN(lastLon) && Math.abs(lon - lastLon) > 180) {
+      track.push(Number.NaN, Number.NaN);
+    }
+    lastLon = lon;
+    track.push(lon, lat);
+  }
+
+  const trackArray = new Float32Array(track);
+  post(
+    {
+      type: 'orbit',
+      index,
+      periodMinutes: minutes,
+      ringPointCount: ringValid,
+      ring,
+      track: trackArray,
+    },
+    [ring.buffer, trackArray.buffer],
+  );
+}
+
+/**
+ * 過境預報：先以粗步長掃出仰角超過門檻的區段，再用二分法收斂起訖時刻。
+ * 純粗掃會漏掉短暫過境，純細掃又太慢，粗掃加細修是兩者的折衷。
+ */
+function predictPasses(
+  index: number,
+  fromMs: number,
+  hours: number,
+  station: { latitude: number; longitude: number; height: number; minElevation: number },
+) {
+  const sat = satrecs[index];
+  if (!sat) {
+    post({ type: 'passes', index, passes: [] });
+    return;
+  }
+
+  const observer = {
+    latitude: degreesToRadians(station.latitude),
+    longitude: degreesToRadians(station.longitude),
+    height: station.height / 1000, // 公尺轉公里
+  };
+
+  const elevationAt = (ms: number): number => {
+    const when = new Date(ms);
+    const pv = propagate(sat, when);
+    if (!pv?.position) return -Math.PI;
+    const ecf = eciToEcf(pv.position, gstime(when));
+    return ecfToLookAngles(observer, ecf).elevation;
+  };
+
+  const minEl = degreesToRadians(station.minElevation);
+  const endMs = fromMs + hours * 3_600_000;
+  // 低軌過境最短約 3-4 分鐘，30 秒步長足以偵測到，又不至於太慢。
+  const coarseStep = 30_000;
+
+  const passes: PassPrediction[] = [];
+  let prevEl = elevationAt(fromMs);
+  let prevT = fromMs;
+
+  for (let t = fromMs + coarseStep; t <= endMs && passes.length < 50; t += coarseStep) {
+    const el = elevationAt(t);
+
+    if (prevEl < minEl && el >= minEl) {
+      // 升起：在 [prevT, t] 內二分找出精確跨越點。
+      const start = bisect(elevationAt, prevT, t, minEl, true);
+
+      // 從升起點往後找落下點。
+      let setT = t;
+      let setPrev = el;
+      let setPrevT = t;
+      let found = false;
+      for (let u = t + coarseStep; u <= endMs; u += coarseStep) {
+        const e2 = elevationAt(u);
+        if (setPrev >= minEl && e2 < minEl) {
+          setT = bisect(elevationAt, setPrevT, u, minEl, false);
+          found = true;
+          break;
+        }
+        setPrev = e2;
+        setPrevT = u;
+      }
+      if (!found) break; // 過境延伸到視窗之外，不列入以免資料不完整
+
+      // 三分搜尋最大仰角時刻。
+      const { time: culmination, elevation: maxEl } = findCulmination(elevationAt, start, setT);
+
+      passes.push({
+        start,
+        end: setT,
+        culmination,
+        maxElevation: radiansToDegrees(maxEl),
+        startAzimuth: azimuthAt(sat, observer, start),
+        endAzimuth: azimuthAt(sat, observer, setT),
+        durationSeconds: Math.round((setT - start) / 1000),
+      });
+
+      t = setT;
+      prevEl = elevationAt(setT);
+      prevT = setT;
+      continue;
+    }
+
+    prevEl = el;
+    prevT = t;
+  }
+
+  post({ type: 'passes', index, passes });
+}
+
+function azimuthAt(
+  sat: SatRec,
+  observer: { latitude: number; longitude: number; height: number },
+  ms: number,
+): number {
+  const when = new Date(ms);
+  const pv = propagate(sat, when);
+  if (!pv?.position) return 0;
+  const ecf = eciToEcf(pv.position, gstime(when));
+  return radiansToDegrees(ecfToLookAngles(observer, ecf).azimuth);
+}
+
+/** 在 [lo, hi] 內二分逼近仰角跨越 target 的時刻，收斂到約一秒。 */
+function bisect(
+  f: (ms: number) => number,
+  lo: number,
+  hi: number,
+  target: number,
+  rising: boolean,
+): number {
+  let a = lo;
+  let b = hi;
+  for (let i = 0; i < 20 && b - a > 1000; i += 1) {
+    const mid = (a + b) / 2;
+    const v = f(mid);
+    const above = v >= target;
+    if (above === rising) b = mid;
+    else a = mid;
+  }
+  return Math.round((a + b) / 2);
+}
+
+/** 三分搜尋仰角極大值。仰角在單次過境內是單峰函數，適用此法。 */
+function findCulmination(
+  f: (ms: number) => number,
+  lo: number,
+  hi: number,
+): { time: number; elevation: number } {
+  let a = lo;
+  let b = hi;
+  for (let i = 0; i < 40 && b - a > 1000; i += 1) {
+    const m1 = a + (b - a) / 3;
+    const m2 = b - (b - a) / 3;
+    if (f(m1) < f(m2)) a = m1;
+    else b = m2;
+  }
+  const t = Math.round((a + b) / 2);
+  return { time: t, elevation: f(t) };
+}
+
+self.onmessage = async (event: MessageEvent<Request>) => {
+  const msg = event.data;
+  try {
+    if (msg.type === 'init') {
+      if (!runtime) {
+        runtime = await createSingleThreadRuntime();
+      }
+      init(msg.satellites);
+      return;
+    }
+
+    if (!propagator) return; // 尚未初始化完成，忽略先到的請求
+
+    switch (msg.type) {
+      case 'propagate':
+        propagateFrame(msg.seq, msg.timeMs, msg.recycle);
+        break;
+      case 'orbit':
+        buildOrbit(msg.index, msg.timeMs, msg.samples ?? 240);
+        break;
+      case 'passes':
+        predictPasses(msg.index, msg.fromMs, msg.hours, msg.station);
+        break;
+    }
+  } catch (err) {
+    post({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+  }
+};

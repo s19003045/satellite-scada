@@ -1,0 +1,413 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { JulianDate } from 'cesium';
+
+import { fetchCatalog, fetchMeta } from './api';
+import { SceneManager, type ColorMode } from './globe/SceneManager';
+import { PropagatorClient } from './lib/propagatorClient';
+import { deriveElements, evaluateAlerts, type Alert } from './lib/orbital';
+import { DEFAULT_STATIONS } from './lib/stations';
+import type {
+  CatalogMeta,
+  CatalogSnapshot,
+  GroundStation,
+  PassPrediction,
+  SatelliteRecord,
+} from './types';
+
+import CatalogPanel from './components/CatalogPanel';
+import TelemetryPanel from './components/TelemetryPanel';
+import StationPanel from './components/StationPanel';
+import AlertsPanel from './components/AlertsPanel';
+import TimeBar from './components/TimeBar';
+import Header from './components/Header';
+
+export interface Telemetry {
+  latitude: number;
+  longitude: number;
+  altitudeKm: number;
+  speedKmS: number;
+}
+
+export interface Stats {
+  tracked: number;
+  visible: number;
+  computeMs: number;
+  fps: number;
+}
+
+export interface Filters {
+  search: string;
+  constellations: Set<string>;
+  regimes: Set<string>;
+  includeUnclassified: boolean;
+}
+
+const INITIAL_FILTERS: Filters = {
+  search: '',
+  constellations: new Set(),
+  regimes: new Set(),
+  includeUnclassified: true,
+};
+
+export default function App() {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const sceneRef = useRef<SceneManager | null>(null);
+  const propagatorRef = useRef<PropagatorClient | null>(null);
+  /**
+   * 每幀的純量指標。刻意不進 React state —— 每秒十餘次的重繪會吃光效能餘裕。
+   * 只留數字：TypedArray 在下一次請求時會被交還給 Worker，事後讀取會拿到空值。
+   */
+  const frameStatsRef = useRef({ count: 0, computeMs: 0 });
+  /** 實際完成的傳播幀數。要量的是軌道解算的更新率，不是介面的取樣率。 */
+  const frameCountRef = useRef(0);
+
+  const [catalog, setCatalog] = useState<CatalogSnapshot | null>(null);
+  const [meta, setMeta] = useState<CatalogMeta | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loadingStage, setLoadingStage] = useState('正在連線至軌道資料源…');
+
+  const [selected, setSelected] = useState<number | null>(null);
+  const [filters, setFilters] = useState<Filters>(INITIAL_FILTERS);
+  const [colorMode, setColorMode] = useState<ColorMode>('constellation');
+
+  const [station, setStation] = useState<GroundStation>(DEFAULT_STATIONS[0]);
+  const [passes, setPasses] = useState<PassPrediction[] | null>(null);
+  const [passesLoading, setPassesLoading] = useState(false);
+
+  const [telemetry, setTelemetry] = useState<Telemetry | null>(null);
+  const [stats, setStats] = useState<Stats>({ tracked: 0, visible: 0, computeMs: 0, fps: 0 });
+  const [clockMs, setClockMs] = useState(() => Date.now());
+  const [multiplier, setMultiplier] = useState(1);
+  const [paused, setPaused] = useState(false);
+
+  // --- 載入目錄並啟動場景 ---------------------------------------------------
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      try {
+        setLoadingStage('正在取得全球軌道目錄…');
+        const [metaData, catalogData] = await Promise.all([fetchMeta(), fetchCatalog()]);
+        if (cancelled) return;
+
+        setMeta(metaData);
+        setCatalog(catalogData);
+        setLoadingStage(`正在初始化 ${catalogData.count.toLocaleString()} 顆衛星的軌道模型…`);
+
+        const propagator = new PropagatorClient();
+        propagatorRef.current = propagator;
+        const ready = await propagator.init(catalogData.satellites);
+        if (cancelled) return;
+
+        setLoadingStage('正在建立太空視角…');
+        const scene = new SceneManager(containerRef.current!, {
+          onPick: (index) => setSelected(index),
+        });
+        sceneRef.current = scene;
+
+        const constellationColors = Object.fromEntries(
+          metaData.constellations.map((c) => [c.key, c.color]),
+        );
+        const regimeColors = Object.fromEntries(
+          Object.entries(metaData.regimes).map(([k, v]) => [k, v.color]),
+        );
+        scene.setCatalog(catalogData.satellites, constellationColors, regimeColors);
+        scene.setGroundStation(station);
+
+        // Cesium 時鐘是模擬時間的唯一來源，傳播器向它取值而非自己計時。
+        propagator.getTime = () => JulianDate.toDate(scene.viewer.clock.currentTime).getTime();
+
+        let framesSeen = 0;
+        propagator.onFrame((frame) => {
+          frameStatsRef.current.count = frame.count;
+          frameStatsRef.current.computeMs = frame.computeMs;
+          frameCountRef.current += 1;
+          scene.applyFrame(frame);
+
+          // 累積幾幀後回報自我檢測結果，供無頭驗收腳本確認整條資料流真的活著。
+          framesSeen += 1;
+          if (framesSeen === 20) {
+            let valid = 0;
+            for (let i = 0; i < frame.count; i += 1) valid += frame.valid[i];
+            window.__SCADA_REPORT__ = {
+              catalogCount: catalogData.count,
+              propagated: frame.count,
+              validPositions: valid,
+              sgp4ComputeMs: Number(frame.computeMs.toFixed(2)),
+              canvasWidth: scene.viewer.scene.canvas.width,
+              canvasHeight: scene.viewer.scene.canvas.height,
+              primitiveCollections: scene.viewer.scene.primitives.length,
+            };
+            window.__SCADA_READY__ = true;
+          }
+        });
+        propagator.start();
+
+        // 診斷掛勾：讓驗收腳本與現場除錯能直接查詢執行期狀態。
+        window.__SCADA_DEBUG__ = () => ({
+          frames: frameCountRef.current,
+          frameCount: frameStatsRef.current.count,
+          sceneIsCurrent: sceneRef.current === scene,
+          sampleState: scene.getState(0),
+        });
+
+        setStats((s) => ({ ...s, tracked: ready.count, visible: ready.count }));
+        setLoadingStage('');
+      } catch (err) {
+        if (!cancelled) setError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      propagatorRef.current?.dispose();
+      sceneRef.current?.destroy();
+      propagatorRef.current = null;
+      sceneRef.current = null;
+    };
+    // 這個 effect 刻意只跑一次；station 的後續變更由另一個 effect 同步。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // --- 低頻的介面取樣 -------------------------------------------------------
+  // 傳播以約 15Hz 進行，但人眼讀不了那麼快的數字，取樣到 4Hz 就足夠且省下大量重繪。
+  useEffect(() => {
+    let lastRateAt = performance.now();
+    let lastFrameCount = frameCountRef.current;
+
+    const tick = () => {
+      const scene = sceneRef.current;
+      if (!scene || frameCountRef.current === 0) return;
+
+      const now = performance.now();
+      const elapsed = now - lastRateAt;
+
+      setClockMs(JulianDate.toDate(scene.viewer.clock.currentTime).getTime());
+
+      // 位置向場景查詢，而非直接讀取傳播幀 —— 那些緩衝區早已交還給 Worker。
+      const state = selected != null ? scene.getState(selected) : null;
+      if (state && selected != null) {
+        const rec = catalog?.satellites[selected];
+        setTelemetry({
+          ...state,
+          // 用軌道能量關係推速度，比對位置逐幀差分穩定得多。
+          speedKmS: rec ? deriveElements(rec).meanVelocityKmS : 0,
+        });
+      } else {
+        setTelemetry(null);
+      }
+
+      if (elapsed >= 1000) {
+        const produced = frameCountRef.current - lastFrameCount;
+        setStats((s) => ({
+          ...s,
+          computeMs: frameStatsRef.current.computeMs,
+          fps: Math.round((produced * 1000) / elapsed),
+        }));
+        lastFrameCount = frameCountRef.current;
+        lastRateAt = now;
+      }
+    };
+
+    const id = window.setInterval(tick, 250);
+    return () => window.clearInterval(id);
+  }, [selected, catalog]);
+
+  // --- 篩選 -----------------------------------------------------------------
+  const filteredIndices = useMemo(() => {
+    if (!catalog) return null;
+    const { search, constellations, regimes, includeUnclassified } = filters;
+    const needle = search.trim().toUpperCase();
+    const sats = catalog.satellites;
+
+    const mask = new Uint8Array(sats.length);
+    const list: number[] = [];
+
+    for (let i = 0; i < sats.length; i += 1) {
+      const rec = sats[i];
+
+      if (constellations.size > 0) {
+        if (!rec.constellation || !constellations.has(rec.constellation)) continue;
+      } else if (!includeUnclassified && !rec.constellation) {
+        continue;
+      }
+
+      if (regimes.size > 0 && !regimes.has(rec.regime)) continue;
+
+      if (needle) {
+        // NORAD 編號與名稱都能搜，操作人員兩種習慣都常見。
+        const nameHit = rec.OBJECT_NAME.toUpperCase().includes(needle);
+        const idHit = String(rec.NORAD_CAT_ID).includes(needle);
+        const intlHit = rec.OBJECT_ID?.toUpperCase().includes(needle);
+        if (!nameHit && !idHit && !intlHit) continue;
+      }
+
+      mask[i] = 1;
+      // 清單只需要前若干筆即可捲動瀏覽，全部收進陣列反而拖慢篩選。
+      if (list.length < 3000) list.push(i);
+    }
+
+    let visible = 0;
+    for (let i = 0; i < mask.length; i += 1) visible += mask[i];
+
+    return { mask, list, visible };
+  }, [catalog, filters]);
+
+  useEffect(() => {
+    if (!filteredIndices || !sceneRef.current) return;
+    sceneRef.current.setVisibility(filteredIndices.mask);
+    setStats((s) => ({ ...s, visible: filteredIndices.visible }));
+  }, [filteredIndices]);
+
+  useEffect(() => {
+    sceneRef.current?.setColorMode(colorMode);
+  }, [colorMode]);
+
+  // --- 選取變更時取得軌道與過境預報 -----------------------------------------
+  useEffect(() => {
+    const scene = sceneRef.current;
+    const propagator = propagatorRef.current;
+    if (!scene || !propagator) return;
+
+    scene.setSelected(selected);
+    setPasses(null);
+
+    if (selected == null) return;
+
+    let cancelled = false;
+    const nowMs = JulianDate.toDate(scene.viewer.clock.currentTime).getTime();
+
+    propagator.requestOrbit(selected, nowMs).then((orbit) => {
+      if (!cancelled) scene.setOrbit(orbit);
+    });
+
+    setPassesLoading(true);
+    propagator.requestPasses(selected, nowMs, 24, station).then((result) => {
+      if (cancelled) return;
+      setPasses(result);
+      setPassesLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selected, station]);
+
+  useEffect(() => {
+    sceneRef.current?.setGroundStation(station);
+  }, [station]);
+
+  // --- 時間控制 -------------------------------------------------------------
+  useEffect(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    scene.viewer.clock.multiplier = multiplier;
+    scene.viewer.clock.shouldAnimate = !paused;
+  }, [multiplier, paused, catalog]);
+
+  const resetToNow = useCallback(() => {
+    const scene = sceneRef.current;
+    if (!scene) return;
+    scene.viewer.clock.currentTime = JulianDate.now();
+    setMultiplier(1);
+    setPaused(false);
+  }, []);
+
+  const alerts: Alert[] = useMemo(() => {
+    if (!catalog) return [];
+    return evaluateAlerts(catalog.satellites, Date.now());
+  }, [catalog]);
+
+  const selectedRecord: SatelliteRecord | null =
+    selected != null && catalog ? catalog.satellites[selected] : null;
+
+  const handleSelectFromList = useCallback((index: number) => {
+    setSelected(index);
+    sceneRef.current?.flyToSatellite(index);
+  }, []);
+
+  if (error) {
+    return (
+      <div className="fatal">
+        <h1>軌道資料源無法連線</h1>
+        <p>{error}</p>
+        <p className="hint">
+          請確認後端服務已啟動（<code>npm run dev:server</code>），
+          且本機能連線至 celestrak.org。
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="app">
+      <div className="globe" ref={containerRef} />
+
+      {loadingStage && (
+        <div className="boot">
+          <div className="boot-inner">
+            <div className="boot-ring" />
+            <h1>ORBITAL WATCH</h1>
+            <p>{loadingStage}</p>
+          </div>
+        </div>
+      )}
+
+      {catalog && meta && (
+        <>
+          <Header catalog={catalog} stats={stats} />
+
+          <aside className="panel panel-left">
+            <CatalogPanel
+              catalog={catalog}
+              meta={meta}
+              filters={filters}
+              onFiltersChange={setFilters}
+              colorMode={colorMode}
+              onColorModeChange={setColorMode}
+              indices={filteredIndices?.list ?? []}
+              visibleCount={filteredIndices?.visible ?? 0}
+              selected={selected}
+              onSelect={handleSelectFromList}
+            />
+          </aside>
+
+          <aside className="panel panel-right">
+            <TelemetryPanel
+              record={selectedRecord}
+              telemetry={telemetry}
+              meta={meta}
+              onFocus={() => selected != null && sceneRef.current?.flyToSatellite(selected)}
+              onClear={() => setSelected(null)}
+            />
+            <StationPanel
+              station={station}
+              onStationChange={setStation}
+              passes={passes}
+              loading={passesLoading}
+              hasSelection={selectedRecord != null}
+              satelliteName={selectedRecord?.OBJECT_NAME ?? null}
+              onFocusStation={() => sceneRef.current?.flyToStation(station)}
+            />
+            <AlertsPanel
+              alerts={alerts}
+              catalog={catalog}
+              onSelect={handleSelectFromList}
+            />
+          </aside>
+
+          <TimeBar
+            clockMs={clockMs}
+            multiplier={multiplier}
+            paused={paused}
+            stats={stats}
+            onMultiplierChange={setMultiplier}
+            onTogglePause={() => setPaused((p) => !p)}
+            onReset={resetToNow}
+            onHome={() => sceneRef.current?.setHomeView()}
+          />
+        </>
+      )}
+    </div>
+  );
+}

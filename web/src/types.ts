@@ -1,0 +1,82 @@
+/** 後端 /api/catalog 回傳的單筆衛星紀錄：OMM 軌道根數 + 本平台的分類標籤。 */
+export interface SatelliteRecord {
+  OBJECT_NAME: string;
+  OBJECT_ID: string;
+  EPOCH: string;
+  MEAN_MOTION: number;
+  ECCENTRICITY: number;
+  INCLINATION: number;
+  RA_OF_ASC_NODE: number;
+  ARG_OF_PERICENTER: number;
+  MEAN_ANOMALY: number;
+  EPHEMERIS_TYPE: number;
+  CLASSIFICATION_TYPE: string;
+  NORAD_CAT_ID: number;
+  ELEMENT_SET_NO: number;
+  REV_AT_EPOCH: number;
+  BSTAR: number;
+  MEAN_MOTION_DOT: number;
+  MEAN_MOTION_DDOT: number;
+  constellation: string | null;
+  objectType: 'payload' | 'rocket-body' | 'debris';
+  regime: 'LEO' | 'MEO' | 'GEO' | 'HEO' | 'unknown';
+}
+
+export interface CatalogSnapshot {
+  generatedAt: string;
+  epochSource: string;
+  source: string;
+  count: number;
+  rejected: number;
+  counts: Record<string, number>;
+  regimeCounts: Record<string, number>;
+  typeCounts: Record<string, number>;
+  satellites: SatelliteRecord[];
+}
+
+export interface ConstellationMeta {
+  key: string;
+  label: string;
+  color: string;
+  priority: number;
+}
+
+export interface CatalogMeta {
+  constellations: ConstellationMeta[];
+  regimes: Record<string, { label: string; color: string }>;
+  objectTypes: Record<string, { label: string; color: string }>;
+}
+
+/** 地面站（觀測點）。用於視線角、過境預報與可見性判定。 */
+export interface GroundStation {
+  id: string;
+  name: string;
+  latitude: number; // 度
+  longitude: number; // 度
+  height: number; // 公尺
+  minElevation: number; // 度，低於此仰角視為不可用
+}
+
+export interface PassPrediction {
+  start: number;
+  end: number;
+  culmination: number;
+  maxElevation: number;
+  startAzimuth: number;
+  endAzimuth: number;
+  durationSeconds: number;
+}
+
+/** Worker 每輪傳播回傳的結果，位置為 ECF 公尺，與 Cesium 的固定框架直接對應。 */
+export interface PropagationFrame {
+  timeMs: number;
+  /** 長度 = count * 3，[x0,y0,z0, x1,y1,z1, ...]，單位公尺。 */
+  positions: Float32Array;
+  /** 長度 = count，海拔高度（公里）。 */
+  altitudes: Float32Array;
+  /** 長度 = count，1 = 本輪解算成功。SGP4 對老舊根數可能發散。 */
+  valid: Uint8Array;
+  count: number;
+  /** 本輪 WASM 傳播耗時，顯示在效能面板。 */
+  computeMs: number;
+}
